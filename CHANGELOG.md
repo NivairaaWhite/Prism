@@ -1,0 +1,58 @@
+# Changelog
+
+Versions follow semantic versioning once 1.0 ships; until then a minor version may change APIs.
+
+## [Unreleased]
+
+**Added**
+- SIMD pixel kernels (`crates/prism/src/simd.rs`): SSE2 on x86-64 and NEON on AArch64 for
+  the three hot rasteriser loops (`over_row`, `fill_span` alpha blend, additive row blend),
+  with scalar fallback on all other targets. Output is bit-identical to the scalar path at
+  every thread count; verified by `simd::tests` and `rasteriser_matches_the_cpp_reference_at_every_thread_count`.
+
+## 0.5.0 - Rust
+
+Prism is now a Rust workspace (`crates/prism`, `crates/prism-games`). It continues from C++ v0.4.1 and is checked
+against it: the five golden state hashes are the C++ values, a 26-run differential matrix and per-frame state traces
+over about 10,100 frames of both games match exactly. See `docs/MIGRATION.md` for the full porting record.
+
+**Changed**
+- Build: `cargo build` replaces CMake, Makefile and the MSYS2 script. No SDL2, no DLLs. Rust 1.88+, edition 2024.
+- Window: `winit` + `softbuffer` (`window` feature) replace SDL2; `Backend` is now `Auto | Software | Window`.
+- Events: `Scene::on_physics_event` replaces `EventBus`; delivery order is collisions, triggers, faults, before
+  lifetimes expire.
+- ECS: closure queries (`each`, `each_ref`, `count`); structural changes inside a query are compile errors.
+  `unsafe` exists only in the query machinery and is denied everywhere else.
+- Errors are `Result`s (`EngineError`, `ImageError`, CLI errors), not exceptions; overflow checks are on in every profile.
+- Games implement the `harness::Game` trait; the command line, headless runner, determinism check, state trace and
+  golden-hash check are unchanged.
+- PNG files come from the `png` crate: screenshots are about 135x smaller for identical pixels (320x180: 230 KB to 1.7 KB).
+
+**Removed**
+- The SDL2, OpenGL 3.3 / GLES 3 and `SDL_Renderer` backends (no GPU rendering for now), `EventBus`, the hand-written
+  PNG decoder/inflate/encoder, the floating-point compiler-flag plumbing, the MinGW `SDL_main` workarounds.
+- Dead fields (`name` on the arena's `EnemyDef` / `PickupDef`).
+
+**Fixed (found while porting)**
+- Destroying a texture while draw commands using it were still queued read freed memory (software renderer).
+- A PNG header claiming a huge image could force a huge allocation; decoding is now bounded (256 MiB).
+- The C++ README disagreed with itself about the number of tests.
+- Evaluation-order dependence of RNG calls in game code is now explicit instead of compiler-defined.
+
+**Added**
+- `scripts/update_goldens.sh`, GitHub Actions workflow (fmt, clippy, tests on Linux/macOS/Windows, per-frame trace
+  comparison, benchmark artifact), reference tests against recorded C++ output (physics, atlas, `fm`, renderer, PNG),
+  end-to-end golden tests with mutation checks, an engine lifecycle suite (about 215 tests in all).
+
+**Known gaps**
+- The software rasteriser has no SIMD kernels yet: about 1.2 to 1.6x slower than C++ at 720p and above (physics is faster).
+- Non-ASCII text: one placeholder glyph per Unicode character (C++: per byte).
+- Windows, macOS and ARM64 are untested here; the CI covers them but has not run.
+
+## 0.4.1 and earlier (C++)
+
+0.4.1: ECS iteration stays sequential after heavy churn (8.0 to 2.3 ns per entity), golden hashes unchanged.
+0.4.0: determinism enforced (pinned floats, `fm` maths, state hashing, golden hashes), renderer v2 (batched sprites,
+rotation, blend modes, multithreaded SSE2 rasteriser, GL backend, atlas packer, quality ladder).
+0.3.x: SDL2/MinGW link fixes, the arena game, scene lifecycle, robustness contract. 0.2: the original. The full C++
+history is in the v0.4.1 archive's `README.md` and `CHANGELOG.md`.

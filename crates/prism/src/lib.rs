@@ -1,0 +1,59 @@
+//! Prism: a small, deterministic 2D game engine.
+//!
+//! An ECS core, sub-stepped rigid-body physics, a tilemap, sprite animation, particles, a camera,
+//! PNG load/save and a CPU rasteriser. The whole engine runs headless and bit-for-bit
+//! deterministically, which is how it is tested. See `docs/DETERMINISM.md`.
+
+#![deny(unsafe_code)]
+
+pub mod animation;
+pub mod atlas;
+pub mod camera;
+pub mod components;
+/// The only module with `unsafe`: the multi-pool query machinery (see the safety notes there).
+#[allow(unsafe_code)]
+pub mod ecs;
+pub mod engine;
+pub mod fmath;
+pub mod font;
+pub mod harness;
+pub mod hash;
+pub mod image;
+pub mod input;
+pub mod jobs;
+pub mod particles;
+pub mod physics;
+pub mod quality;
+pub mod renderer;
+/// SIMD-accelerated pixel kernels for the software rasteriser. All `unsafe` is
+/// confined to the platform-specific intrinsic calls; the public dispatch functions
+/// are safe wrappers that always produce the same bits as the scalar fallback.
+#[allow(unsafe_code)]
+pub(crate) mod simd;
+pub mod software_renderer;
+pub mod tilemap;
+pub mod types;
+#[cfg(feature = "window")]
+pub mod window;
+
+/// Everything a game usually needs.
+pub mod prelude {
+    pub use crate::animation::{AnimClip, Animator};
+    pub use crate::atlas::{Atlas, AtlasBuilder, AtlasOptions};
+    pub use crate::camera::Camera2D;
+    pub use crate::components::*;
+    pub use crate::ecs::{Entity, NULL_ENTITY, World};
+    pub use crate::engine::{Engine, EngineConfig, EngineError, Scene, ScriptedKey};
+    pub use crate::fmath as fm;
+    pub use crate::hash::StateHasher;
+    pub use crate::image::{Image, rgba};
+    pub use crate::input::{Input, Key, MouseButton};
+    pub use crate::particles::{ParticleBurst, ParticleSystem};
+    pub use crate::physics::{
+        CollisionEvent, ContactPoint, Physics, PhysicsConfig, PhysicsEvent, PhysicsFault, RayFilter, RayHit,
+        TriggerEvent,
+    };
+    pub use crate::renderer::{Backend, RenderStats, Renderer, SpriteInstance};
+    pub use crate::tilemap::{TileDef, Tilemap};
+    pub use crate::types::*;
+}
