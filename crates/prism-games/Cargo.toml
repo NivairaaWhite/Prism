@@ -1,0 +1,29 @@
+[package]
+name = "prism-games"
+description = "Prism example games (platformer, arena, hello), the benchmark and the golden-hash tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "prism_demo"
+path = "src/bin/prism_demo/main.rs"
+
+[[bin]]
+name = "prism_arena"
+path = "src/bin/prism_arena/main.rs"
+
+[[bin]]
+name = "prism_hello"
+path = "src/bin/prism_hello.rs"
+
+[[bin]]
+name = "prism_bench"
+path = "src/bin/prism_bench.rs"
+
+[dependencies]
+prism = { path = "../prism" }
+
+[lints]
+workspace = true
