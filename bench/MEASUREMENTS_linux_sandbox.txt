@@ -1,0 +1,18 @@
+# Linux sandbox measurements for the 0.5.0 baseline (commit v0.5.0-baseline), recorded 2026-12-02
+# 2 vCPU Xeon sandbox, NOT the Windows 11 machine: Windows numbers still have to be recorded (see scripts/*.ps1).
+
+prism_demo headless 1 frame: startup_median_ms 15.662 (min 13.769, max 18.719, 10 runs)
+clean_release_build_s 141 (cargo build --release --locked, 2 vCPU; includes all dependencies; the 60 s target needs a many-core machine or a warm dependency cache)
+
+# dynamic dependencies of prism_hello (ldd)
+	linux-vdso.so.1 
+	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 
+	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 
+	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 
+	/lib64/ld-linux-x86-64.so.2 
+
+# release executable sizes (bytes): unstripped / stripped (Linux ELF; Windows MSVC puts symbols in a .pdb so its .exe is far smaller)
+prism_hello 4563240 / 3527112
+prism_demo 4771232 / 3697880
+prism_arena 4850240 / 3763960
+prism_bench 4611992 / 3569656

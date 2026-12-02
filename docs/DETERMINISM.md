@@ -68,3 +68,14 @@ per-frame trace comparison; it has been written but not executed.
 3. Parallel loops go through `JobSystem` with a fixed chunk count; each chunk owns its output.
 4. Do not read clocks, thread ids or addresses.
 5. Add the new state to the hash, run `cargo test --workspace`, and run the headless example with `--verify-determinism`.
+
+## Verification record
+
+| Date | Platform | Result |
+|---|---|---|
+| 2026-11-30 | Windows 11, rustc 1.100.1, x86_64-pc-windows-msvc | Reported by the project owner (not re-run here): `fmt` and `clippy -D warnings` clean, 213 tests passed including all five golden runs and the reference tests, real-window smoke test passed. |
+| 2026-12-02 | Linux x86-64 (2 vCPU Xeon sandbox), rustc 1.97.0 | `fmt` and `clippy -D warnings` clean (workspace and `prism --no-default-features`), 219 tests passed (2 ignored), all five goldens equal the C++ values. |
+| not run | macOS, Linux ARM64, Windows ARM64 | The CI matrix covers them; it has not executed yet (the repository has not been pushed). |
+
+The per-frame trace comparison across platforms (`cross-platform-traces` in CI) is the check that closes the gap; until it
+has run, Windows and Linux agree only because both reproduce the same golden hashes.

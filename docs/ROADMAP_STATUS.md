@@ -24,3 +24,12 @@ GitHub Actions.
 | 6 | Gamepad/touch, web, macOS, Android | Not done (winit makes web and mobile more reachable than SDL2 did) |
 | 7 | Snapshot/restore, replay, rollback | Not done (state hashing and `Rng::save/restore` are the groundwork; scripted-input replay of a run already works) |
 | 8 | Profiler/inspector, docs, sample games, distribution | Partly: README, DETERMINISM, RENDERING, MIGRATION, CHANGELOG, two sample games |
+
+## Rust roadmap (M0 to M8) progress
+
+Tracks `Prism_Rust_Roadmap_and_Owner_Prompt`. "Verified" means run in the Linux x86-64 sandbox (2 vCPU) unless a row
+says otherwise. Anything marked UNVERIFIED was written without a machine to run it on and comes with the command to run.
+
+| Milestone | State |
+|---|---|
+| M0 Baseline and CI | Repo under git, tagged `v0.5.0-baseline`. Linux baselines, machine record, startup median, build time and dependency list in `bench/`. CI size check and benchmark regression gate written (not executed). **Open:** Windows 11 records (`scripts/*.ps1`, UNVERIFIED), first CI run (needs a push), tier L machine choice. |
