@@ -85,6 +85,24 @@ cargo build --release -p prism --no-default-features
 Cargo features of the `prism` crate: `window` (winit + softbuffer, default) and `parallel` (rayon bands for
 the rasteriser, default). The output is bit-identical with or without either.
 
+### Shipping a build
+
+```sh
+scripts/package.sh        # Linux / macOS  ->  dist/prism-<version>-<os>-<arch>.zip + .sha256
+.\scripts\package.ps1     # Windows (PowerShell)
+```
+
+The release profile uses thin LTO, one codegen unit, `panic = "abort"` and `strip = "symbols"`; on Windows the C
+runtime is linked statically (`.cargo/config.toml`), so the executables need no Visual C++ redistributable and import
+only Windows system DLLs. Measured on Linux (x86-64): `panic = "abort"` shrank `prism_hello` from 4.56 MB to 4.09 MB and
+`strip` to 3.20 MB, with identical goldens; the benchmark differences between the three builds were inside the machine's
+noise (the strip step cannot change generated code). Windows sizes (about 1 MB with symbols in the `.pdb`) are **not
+re-measured here**; check with `dumpbin /dependents prism_hello.exe`.
+
+The executables are **not code-signed**. Windows SmartScreen may show "Windows protected your PC" the first time one is run
+(an unsigned program without download reputation): choose *More info*, then *Run anyway*. Signing needs a paid
+certificate and is deliberately not part of this project.
+
 ## Hello, Prism
 
 ```rust
