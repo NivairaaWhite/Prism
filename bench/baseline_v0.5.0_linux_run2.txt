@@ -1,0 +1,12 @@
+ecs_iterate_1m 2.8745950999999996 ns/entity
+ecs_iterate_after_churn_200k 2.5144015 ns/entity
+ecs_create_destroy_pair 63.806301 ns/pair
+physics_pile_1000 0.9676508666666667 ms/step
+physics_pile_3000 7.2193433 ms/step
+render_sprites_5k_640x360 1.8715082333333335 ms/frame
+render_sprites_5k_1280x720 1.8098505 ms/frame
+render_sprites_5k_1920x1080 1.9500418000000002 ms/frame
+render_idle_5k_1280x720 0.4961491 ms/frame
+render_alpha_rects_2k_1280x720 1.7037867666666666 ms/frame
+engine_mixed_frame_640x360 0.44882155 ms/frame
+state_hash_100k 9.0955762 ms

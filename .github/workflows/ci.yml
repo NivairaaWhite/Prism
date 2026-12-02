@@ -100,3 +100,40 @@ jobs:
       - run: cargo run --release -p prism-games --bin prism_bench -- --repeat 3 --write bench-results.txt
       - uses: actions/upload-artifact@v4
         with: { name: bench-results, path: bench-results.txt }
+
+  # Roadmap target: default-feature executables of 2 MB or less. Checked on the Windows runner, the platform
+  # the target is about (an ELF binary carries its symbols and is not comparable). Linux sizes are only reported.
+  size:
+    name: executable size (<= 2 MB on Windows)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Check sizes
+        shell: pwsh
+        run: |
+          $max = 2MB
+          $bad = 0
+          foreach ($n in 'prism_hello', 'prism_bench', 'prism_demo', 'prism_arena') {
+            $s = (Get-Item "target/release/$n.exe").Length
+            "{0,-12} {1,9:N0} bytes" -f $n, $s
+            if ($s -gt $max) { Write-Host "::error::$n is $s bytes, over the 2 MB ($max) limit"; $bad = 1 }
+          }
+          exit $bad
+
+  # Benchmark regression gate. Both sides are built and run on the SAME runner (a stored baseline from another
+  # machine is meaningless). Shared runners are noisy (20 to 40 % between runs of the same binary), so the gate here
+  # is 25 %: it catches gross regressions only. The roadmap's 5 % rule is enforced locally on a quiet machine with
+  #   scripts/bench_gate.sh <base-ref> 5 5
+  bench-gate:
+    name: benchmark regression gate (25 % on shared runners)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/bench_gate.sh "origin/${{ github.base_ref }}" 25 5
