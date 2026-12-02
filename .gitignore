@@ -3,3 +3,4 @@
 !crates/prism/tests/data/**/*.png
 !docs/img/*.png
 trace-*.txt
+/dist/

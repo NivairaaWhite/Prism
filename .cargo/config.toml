@@ -1,0 +1,9 @@
+# Windows ship build: link the C runtime statically so the executable needs no VCRUNTIME140.dll /
+# Visual C++ redistributable and imports only Windows system DLLs (roadmap M1).
+# Note: an RUSTFLAGS environment variable REPLACES these flags (cargo does not merge them), so a build that sets
+# RUSTFLAGS, such as the CI size job, must include `-C target-feature=+crt-static` itself.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
