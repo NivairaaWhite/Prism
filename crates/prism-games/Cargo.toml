@@ -8,11 +8,11 @@ publish.workspace = true
 
 [[bin]]
 name = "prism_demo"
-path = "src/bin/prism_demo/main.rs"
+path = "src/bin/prism_demo.rs"
 
 [[bin]]
 name = "prism_arena"
-path = "src/bin/prism_arena/main.rs"
+path = "src/bin/prism_arena.rs"
 
 [[bin]]
 name = "prism_hello"
