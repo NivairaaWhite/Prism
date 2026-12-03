@@ -1,6 +1,9 @@
 //! Sprite-sheet animation. An [`Animator`] drives the `src` rectangle of the entity's [`Sprite`]
 //! from a regular grid of equally sized frames.
 
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+
 use crate::components::Sprite;
 use crate::ecs::World;
 use crate::types::{IRect, minf};
@@ -21,9 +24,67 @@ impl AnimClip {
     }
 }
 
+/// The clips of one or many [`Animator`]s. Cloning is a reference-count bump, so a game that spawns many
+/// animated entities builds its clips once and hands every spawn the same set without allocating; the first
+/// edit of a shared set (`push`, `clear`, writing through `DerefMut`) gives that animator its own copy. An empty
+/// set holds nothing, so `Animator::default()` does not allocate either.
+///
+/// It reads like a slice (`len`, `iter`, indexing, `get`, `is_empty`) and can be built from a `Vec`.
+#[derive(Clone, Debug, Default)]
+pub struct Clips(Option<Arc<Vec<AnimClip>>>);
+
+impl Clips {
+    pub fn new() -> Self {
+        Clips(None)
+    }
+
+    pub fn push(&mut self, clip: AnimClip) {
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).push(clip);
+    }
+
+    /// Removes every clip. Other animators sharing this set keep theirs.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl PartialEq for Clips {
+    fn eq(&self, other: &Clips) -> bool {
+        **self == **other
+    }
+}
+
+impl Deref for Clips {
+    type Target = [AnimClip];
+    fn deref(&self) -> &[AnimClip] {
+        self.0.as_deref().map_or(&[], |v| v.as_slice())
+    }
+}
+
+impl DerefMut for Clips {
+    fn deref_mut(&mut self) -> &mut [AnimClip] {
+        match &mut self.0 {
+            Some(v) => Arc::make_mut(v).as_mut_slice(),
+            None => &mut [],
+        }
+    }
+}
+
+impl From<Vec<AnimClip>> for Clips {
+    fn from(v: Vec<AnimClip>) -> Self {
+        if v.is_empty() { Clips(None) } else { Clips(Some(Arc::new(v))) }
+    }
+}
+
+impl FromIterator<AnimClip> for Clips {
+    fn from_iter<I: IntoIterator<Item = AnimClip>>(iter: I) -> Self {
+        iter.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animator {
-    pub clips: Vec<AnimClip>,
+    pub clips: Clips,
     /// Frames per row in the sheet.
     pub columns: i32,
     pub frame_w: i32,
@@ -44,7 +105,7 @@ pub struct Animator {
 impl Default for Animator {
     fn default() -> Self {
         Animator {
-            clips: Vec::new(),
+            clips: Clips::new(),
             columns: 1,
             frame_w: 16,
             frame_h: 16,
@@ -75,12 +136,16 @@ impl Animator {
 
     fn play_inner(&mut self, name: &str, restart: bool) {
         if let Some(i) = self.clips.iter().position(|c| c.name == name) {
-            let i = i as i32;
-            if i != self.current || restart {
-                self.current = i;
-                self.time = 0.0;
-                self.finished = false;
-            }
+            self.play_index(i, restart);
+        }
+    }
+
+    fn play_index(&mut self, i: usize, restart: bool) {
+        let i = i as i32;
+        if i != self.current || restart {
+            self.current = i;
+            self.time = 0.0;
+            self.finished = false;
         }
     }
 
@@ -94,8 +159,7 @@ impl Animator {
             return;
         }
         if self.current < 0 {
-            let first = self.clips[0].name.clone();
-            self.play(&first);
+            self.play_index(0, false);
         }
         if self.current >= self.clips.len() as i32 {
             self.current = 0; // clips were edited after play()
@@ -181,6 +245,25 @@ mod tests {
         a.restart("jump");
         assert!(!a.finished && a.time == 0.0);
         assert_eq!(a.current_name(), "jump");
+    }
+
+    #[test]
+    fn shared_clips_copy_on_write() {
+        let set: Clips = vec![AnimClip::new("a", 0, 1, 4.0, true), AnimClip::new("b", 2, 3, 4.0, false)].into();
+        let mut one = Animator { clips: set.clone(), ..Default::default() };
+        let two = Animator { clips: set.clone(), ..Default::default() };
+        assert!(Arc::ptr_eq(one.clips.0.as_ref().unwrap(), two.clips.0.as_ref().unwrap()), "cloning shares the clips");
+        one.clips[0].fps = 99.0; // writing gives `one` its own copy
+        assert_eq!(one.clips[0].fps, 99.0);
+        assert_eq!(two.clips[0].fps, 4.0);
+        assert_eq!(set[0].fps, 4.0);
+        let mut three = Animator { clips: set.clone(), ..Default::default() };
+        three.clips.clear(); // clearing one animator leaves the others alone
+        assert!(three.clips.is_empty());
+        assert_eq!(two.clips.len(), 2);
+        three.add_clip(AnimClip::new("c", 0, 0, 1.0, true));
+        assert_eq!(three.clips.len(), 1);
+        assert_eq!(set.len(), 2);
     }
 
     #[test]

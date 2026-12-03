@@ -104,13 +104,13 @@ fn report(name: &str, (allocs, bytes): (u64, u64), frames: u32) {
         "{name:<8} {allocs:>7} allocations, {bytes:>9} bytes over {frames} frames = {:.2} per frame",
         allocs as f64 / f64::from(frames)
     );
-    if let Ok(g) = SITES.lock() {
-        if let Some(map) = g.as_ref() {
-            let mut sites: Vec<_> = map.iter().collect();
-            sites.sort_by_key(|&(_, n)| std::cmp::Reverse(*n));
-            for (site, n) in sites.into_iter().take(12) {
-                println!("    {n:>6}  {site}");
-            }
+    if let Ok(g) = SITES.lock()
+        && let Some(map) = g.as_ref()
+    {
+        let mut sites: Vec<_> = map.iter().collect();
+        sites.sort_by_key(|&(_, n)| std::cmp::Reverse(*n));
+        for (site, n) in sites.into_iter().take(12) {
+            println!("    {n:>6}  {site}");
         }
     }
 }
@@ -122,14 +122,17 @@ fn args(list: &[&str]) -> Vec<String> {
 const WARMUP: u32 = 2400;
 const FRAMES: u32 = 600;
 
-/// Allocations per frame each game may make with everything inline (one render thread). The roadmap gate is zero;
-/// the numbers below are the ratchet: they only ever go down. (Recorded at the start of M3: demo 8.5 to 16.1, arena 33.6 to 35.5 depending on the game phase.)
+/// Allocations per frame each game may make with everything inline (one render thread): the roadmap gate, zero.
+/// (Recorded at the start of M3, before any fix: hello 0, demo 8.5 to 16.1, arena 33.6 to 35.5 per frame depending on
+/// the game phase.)
 const BUDGET_HELLO: u64 = 0;
-const BUDGET_DEMO: u64 = 17;
-const BUDGET_ARENA: u64 = 36;
+const BUDGET_DEMO: u64 = 0;
+const BUDGET_ARENA: u64 = 0;
 
-/// With a render thread pool, rayon itself allocates one queue block per 63 dispatches (about 1 allocation per 64
-/// frames); that is third-party and cannot be removed without replacing the pool, so it is allowed for, nothing else.
+/// With a render thread pool, rayon itself allocates one job-queue block per 63 dispatches (about 1 allocation per 64
+/// frames, measured 0.007 to 0.015 per frame); that is third-party and cannot be removed without replacing the pool
+/// (or new `unsafe`), so it is allowed for at that rate and nothing else is. Everything else the games and the engine do
+/// is also exercised with one render thread, where the budget above is exact.
 const POOL_ALLOWANCE_PER_FRAMES: u32 = 32;
 
 fn audit(name: &str, threads: usize, budget_per_frame: u64, mut engine: Engine) {

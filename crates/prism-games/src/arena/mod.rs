@@ -20,6 +20,7 @@ mod data;
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use prism::harness::{CommonOptions, Game, GameCli};
@@ -27,7 +28,7 @@ use prism::prelude::*;
 
 use data::{
     ArenaMap, Behavior, ENEMIES, ENEMY_TYPES, EnemyDef, FlowField, PICKUP_KINDS, PICKUPS, PickupKind, TILE, Tuning,
-    default_map_rows, layer, load_map_file, parse_map, plan_wave,
+    default_map_rows, layer, load_map_file, parse_map, plan_wave_into,
 };
 
 // ───────────────────────────── components ─────────────────────────────
@@ -110,6 +111,9 @@ struct Session {
     seed: u64,
     autopilot: bool,
     art: Art,
+    /// Animation clips shared by every spawned enemy / pickup (cloning a set does not allocate).
+    enemy_clips: Clips,
+    pickup_clips: Clips,
 
     /// Runs started so far.
     runs: i32,
@@ -139,6 +143,13 @@ fn text_center(r: &mut dyn Renderer, s: &str, y: f32, c: Color, scale: f32) {
     let sz = r.measure_text(s, scale);
     let x = (r.width() as f32 - sz.x) * 0.5;
     text_shadow(r, s, vec2(x, y), c, scale);
+}
+
+/// Rewrites `buf` with `args` and returns it: HUD text costs no allocation once the buffer has grown.
+fn fmt_buf<'a>(buf: &'a mut String, args: std::fmt::Arguments<'_>) -> &'a str {
+    buf.clear();
+    let _ = buf.write_fmt(args);
+    buf
 }
 
 fn hex(rgb: u32) -> Color {
@@ -244,11 +255,12 @@ struct TitleScene {
     s: SessionPtr,
     t: f32,
     leaving: bool,
+    txt: String,
 }
 
 impl TitleScene {
     fn new(s: SessionPtr) -> Self {
-        TitleScene { s, t: 0.0, leaving: false }
+        TitleScene { s, t: 0.0, leaving: false, txt: String::new() }
     }
 }
 
@@ -297,7 +309,7 @@ impl Scene for TitleScene {
         if s.peak_score > 0 {
             text_center(
                 r,
-                &format!("BEST {}  (WAVE {})", s.peak_score, s.peak_wave),
+                fmt_buf(&mut self.txt, format_args!("BEST {}  (WAVE {})", s.peak_score, s.peak_wave)),
                 h * 0.80,
                 hex(0xA9B8FF),
                 2.0 * ui,
@@ -355,6 +367,21 @@ struct PlayScene {
 
     toast: String,
     toast_t: f32,
+
+    // Scratch buffers reused every step so a steady-state frame does not allocate.
+    ids: Vec<Entity>,
+    ids2: Vec<Entity>,
+    shots: Vec<BulletSpec>,
+    foes: Vec<Foe>,
+    txt: String,
+}
+
+struct Foe {
+    id: Entity,
+    pos: Vec2,
+    vel: Vec2,
+    def: &'static EnemyDef,
+    d: f32,
 }
 
 impl PlayScene {
@@ -394,6 +421,11 @@ impl PlayScene {
             in_intermission: false,
             toast: String::new(),
             toast_t: 0.0,
+            ids: Vec::new(),
+            ids2: Vec::new(),
+            shots: Vec::new(),
+            foes: Vec::new(),
+            txt: String::new(),
         }
     }
 
@@ -494,9 +526,11 @@ impl PlayScene {
         if self.invuln > 0.0 {
             return;
         }
-        let mut ids = Vec::new();
+        let mut ids = std::mem::take(&mut self.ids);
+        ids.clear();
         e.world.each_ref::<&Enemy>(|id, _| ids.push(id));
-        for id in ids {
+        let mut hit = None;
+        for &id in &ids {
             let (Some(en), Some(pos)) =
                 (e.world.get::<Enemy>(id).copied(), e.world.get::<Transform>(id).map(|t| t.position))
             else {
@@ -504,9 +538,13 @@ impl PlayScene {
             };
             let d = &ENEMIES[en.kind];
             if (pos - ppos).length() <= d.radius + self.tune.player_radius + 1.5 {
-                self.hurt_player(e, d.contact_damage, (ppos - pos).normalized());
-                return;
+                hit = Some((d.contact_damage, (ppos - pos).normalized()));
+                break;
             }
+        }
+        self.ids = ids;
+        if let Some((damage, dir)) = hit {
+            self.hurt_player(e, damage, dir);
         }
     }
 
@@ -625,17 +663,20 @@ impl PlayScene {
         let s = self.s.borrow();
         let pp = e.world.get::<Transform>(self.player).map_or(s.map.player, |t| t.position);
         // Prefer spawn points that are not on top of the player; fall back to the farthest one.
-        let mut far = Vec::new();
+        let is_far = |sp: &Vec2| (*sp - pp).length() >= 260.0;
+        let far_count = s.map.spawns.iter().filter(|sp| is_far(sp)).count();
         let mut farthest = s.map.spawns[0];
         for &sp in &s.map.spawns {
-            if (sp - pp).length() >= 260.0 {
-                far.push(sp);
-            }
             if (sp - pp).length() > (farthest - pp).length() {
                 farthest = sp;
             }
         }
-        let mut at = if far.is_empty() { farthest } else { far[self.rng.range_int(0, far.len() as i32 - 1) as usize] };
+        let mut at = if far_count == 0 {
+            farthest
+        } else {
+            let pick = self.rng.range_int(0, far_count as i32 - 1) as usize;
+            s.map.spawns.iter().copied().filter(|sp| is_far(sp)).nth(pick).unwrap_or(farthest)
+        };
         let jx = self.rng.range(-14.0, 14.0);
         let jy = self.rng.range(-14.0, 14.0);
         at += vec2(jx, jy);
@@ -653,9 +694,10 @@ impl PlayScene {
     }
 
     fn update_markers(&mut self, e: &mut Engine, dt: f32) {
-        let mut ids = Vec::new();
+        let mut ids = std::mem::take(&mut self.ids);
+        ids.clear();
         e.world.each_ref::<&SpawnWarning>(|id, _| ids.push(id));
-        for id in ids {
+        for &id in &ids {
             let (Some(mut sw), Some(at), true) = (
                 e.world.get::<SpawnWarning>(id).copied(),
                 e.world.get::<Transform>(id).map(|t| t.position),
@@ -678,12 +720,13 @@ impl PlayScene {
                 *w = sw;
             }
         }
+        self.ids = ids;
     }
 
     fn spawn_enemy(&mut self, e: &mut Engine, kind: usize, pos: Vec2) -> Entity {
-        let (art, difficulty) = {
+        let (art, difficulty, clips) = {
             let s = self.s.borrow();
-            (s.art, s.difficulty)
+            (s.art, s.difficulty, s.enemy_clips.clone())
         };
         let d = &ENEMIES[kind];
         let en = e.world.create();
@@ -710,11 +753,9 @@ impl PlayScene {
             columns: art::ENEMY_FRAMES,
             frame_w: art::ENEMY_PX,
             frame_h: art::ENEMY_PX,
+            clips,
             ..Animator::default()
         };
-        an.add_clip(AnimClip::new("move", art::EF_WALK0, art::EF_WALK1, 5.0, true));
-        an.add_clip(AnimClip::new("flash", art::EF_FLASH, art::EF_FLASH, 1.0, false));
-        an.add_clip(AnimClip::new("windup", art::EF_WINDUP, art::EF_WINDUP, 1.0, false));
         an.time = self.rng.range(0.0, 1.0); // keep a crowd from animating in lock-step
         e.world.insert(en, an);
         // The random draws below must stay in this order: it is part of the deterministic replay.
@@ -780,11 +821,13 @@ impl PlayScene {
         }
 
         // Snapshot the handles first: spawning bullets adds components, which may move the pools.
-        let mut ids = Vec::new();
+        let mut ids = std::mem::take(&mut self.ids);
+        ids.clear();
         e.world.each_ref::<&Enemy>(|id, _| ids.push(id));
-        let mut shots: Vec<BulletSpec> = Vec::new();
+        let mut shots = std::mem::take(&mut self.shots);
+        shots.clear();
 
-        for id in ids {
+        for &id in &ids {
             let (Some(mut en), Some(pos), Some(vel), true) = (
                 e.world.get::<Enemy>(id).copied(),
                 e.world.get::<Transform>(id).map(|t| t.position),
@@ -901,6 +944,8 @@ impl PlayScene {
         for s in &shots {
             self.spawn_bullet(e, s);
         }
+        self.ids = ids;
+        self.shots = shots;
     }
 
     fn damage_enemy(&mut self, e: &mut Engine, id: Entity, dmg: f32, dir: Vec2) {
@@ -990,8 +1035,9 @@ impl PlayScene {
             p,
             Sprite::textured(tex, IRect { x: 0, y: 0, w: art::PICKUP_PX, h: art::PICKUP_PX }, vec2(28.0, 28.0), 5),
         );
-        let mut an = Animator { columns: 2, frame_w: art::PICKUP_PX, frame_h: art::PICKUP_PX, ..Animator::default() };
-        an.add_clip(AnimClip::new("pulse", 0, 1, 3.0, true));
+        let clips = self.s.borrow().pickup_clips.clone();
+        let an =
+            Animator { columns: 2, frame_w: art::PICKUP_PX, frame_h: art::PICKUP_PX, clips, ..Animator::default() };
         e.world.insert(p, an);
         e.world.insert(p, Pickup { kind });
         e.world.insert(p, Lifetime::new(self.tune.pickup_life));
@@ -1015,25 +1061,27 @@ impl PlayScene {
             }
             PickupKind::Nova => {
                 // damage everything nearby and wipe enemy bullets
-                let mut bullets = Vec::new();
+                let mut ids = std::mem::take(&mut self.ids2);
+                ids.clear();
                 e.world.each_ref::<&Bullet>(|id, b| {
                     if !b.friendly {
-                        bullets.push(id);
+                        ids.push(id);
                     }
                 });
-                for id in bullets {
+                for &id in &ids {
                     e.world.destroy(id);
                 }
-                let mut near = Vec::new();
+                ids.clear();
                 e.world.each_ref::<(&Enemy, &Transform)>(|id, (_, t)| {
                     if (t.position - pos).length() < 300.0 {
-                        near.push(id);
+                        ids.push(id);
                     }
                 });
-                for id in near {
+                for &id in &ids {
                     let away = e.world.get::<Transform>(id).map_or(Vec2::ZERO, |t| (t.position - pos).normalized());
                     self.damage_enemy(e, id, 8.0, away);
                 }
+                self.ids2 = ids;
                 e.particles.emit(&ParticleBurst {
                     position: pos,
                     count: 80,
@@ -1084,7 +1132,7 @@ impl PlayScene {
                 self.in_intermission = false;
                 self.wave += 1;
                 let difficulty = self.s.borrow().difficulty;
-                self.queue = plan_wave(self.wave, difficulty, self.tune.max_wave_units, &mut self.rng);
+                plan_wave_into(self.wave, difficulty, self.tune.max_wave_units, &mut self.rng, &mut self.queue);
                 self.qpos = 0;
                 self.spawn_t = 0.2;
                 self.banner_t = 2.0;
@@ -1115,14 +1163,8 @@ impl PlayScene {
             return;
         }
 
-        struct Foe {
-            id: Entity,
-            pos: Vec2,
-            vel: Vec2,
-            def: &'static EnemyDef,
-            d: f32,
-        }
-        let mut foes: Vec<Foe> = Vec::new();
+        let mut foes = std::mem::take(&mut self.foes);
+        foes.clear();
         e.world.each_ref::<(&Enemy, &Transform, &Velocity)>(|id, (en, t, v)| {
             foes.push(Foe { id, pos: t.position, vel: v.linear, def: &ENEMIES[en.kind], d: (t.position - p).length() });
         });
@@ -1223,6 +1265,7 @@ impl PlayScene {
         // Dash out when something is about to touch us.
         let danger = foes.first().is_some_and(|f| f.d < f.def.radius + self.tune.player_radius + 22.0);
         e.input.set_key(Key::Space, danger && self.dash_cd <= 0.0);
+        self.foes = foes;
     }
 
     fn release_keys(input: &mut Input) {
@@ -1478,8 +1521,8 @@ impl Scene for PlayScene {
         let frac = clampf(self.hp / t.player_hp, 0.0, 1.0);
         r.fill_rect(rect(m - ui, m - ui, m + bw + ui, m + bh + ui), Color::new(0.0, 0.0, 0.0, 0.7));
         r.fill_rect(rect(m, m, m + bw * frac, m + bh), Color::lerp(hex(0xFF4060), hex(0x4DFF88), frac));
-        let hp_text = format!("HP {}", maxf(0.0, self.hp).ceil() as i32);
-        text_shadow(r, &hp_text, vec2(m + bw + 6.0 * ui, m + ui), Color::new(1.0, 1.0, 1.0, 1.0), ui);
+        let hp_text = fmt_buf(&mut self.txt, format_args!("HP {}", maxf(0.0, self.hp).ceil() as i32));
+        text_shadow(r, hp_text, vec2(m + bw + 6.0 * ui, m + ui), Color::new(1.0, 1.0, 1.0, 1.0), ui);
         let dfrac = 1.0 - clampf(self.dash_cd / t.dash_cooldown, 0.0, 1.0);
         r.fill_rect(
             rect(m - ui, m + bh + 5.0 * ui - ui, m + bw * 0.5 + ui, m + bh + 9.0 * ui + ui),
@@ -1497,13 +1540,13 @@ impl Scene for PlayScene {
             ui,
         );
 
-        let score = format!("SCORE {}", self.score);
-        let ssz = r.measure_text(&score, 2.0 * ui);
-        text_shadow(r, &score, vec2(ww - ssz.x - m, m), hex(0xFFE14D), 2.0 * ui);
+        let score = fmt_buf(&mut self.txt, format_args!("SCORE {}", self.score));
+        let ssz = r.measure_text(score, 2.0 * ui);
+        text_shadow(r, score, vec2(ww - ssz.x - m, m), hex(0xFFE14D), 2.0 * ui);
         if self.combo > 1 {
-            let cs = format!("COMBO X{}", self.combo);
-            let csz = r.measure_text(&cs, ui);
-            text_shadow(r, &cs, vec2(ww - csz.x - m, m + 18.0 * ui), hex(0xFF9F1C), ui);
+            let cs = fmt_buf(&mut self.txt, format_args!("COMBO X{}", self.combo));
+            let csz = r.measure_text(cs, ui);
+            text_shadow(r, cs, vec2(ww - csz.x - m, m + 18.0 * ui), hex(0xFF9F1C), ui);
         }
         let mut py = m + 30.0 * ui;
         for (name, remaining, color) in [
@@ -1513,19 +1556,23 @@ impl Scene for PlayScene {
             if remaining <= 0.0 {
                 continue;
             }
-            let s = format!("{name} {}", remaining.ceil() as i32);
-            let sz = r.measure_text(&s, ui);
-            text_shadow(r, &s, vec2(ww - sz.x - m, py), hex(color), ui);
+            let s = fmt_buf(&mut self.txt, format_args!("{name} {}", remaining.ceil() as i32));
+            let sz = r.measure_text(s, ui);
+            text_shadow(r, s, vec2(ww - sz.x - m, py), hex(color), ui);
             py += 11.0 * ui;
         }
 
-        let wave_text =
-            format!("WAVE {}{}", self.wave, if left > 0 { format!("   ENEMIES {left}") } else { String::new() });
-        text_center(r, &wave_text, m, Color::new(1.0, 1.0, 1.0, 0.9), 1.5 * ui);
+        let wave_text = if left > 0 {
+            fmt_buf(&mut self.txt, format_args!("WAVE {}   ENEMIES {left}", self.wave))
+        } else {
+            fmt_buf(&mut self.txt, format_args!("WAVE {}", self.wave))
+        };
+        text_center(r, wave_text, m, Color::new(1.0, 1.0, 1.0, 0.9), 1.5 * ui);
 
         if self.banner_t > 0.0 && self.wave > 0 {
             let a = clampf(self.banner_t / 0.5, 0.0, 1.0);
-            text_center(r, &format!("WAVE {}", self.wave), hh * 0.30, Color::new(0.3, 0.85, 1.0, a), 5.0 * ui);
+            let banner = fmt_buf(&mut self.txt, format_args!("WAVE {}", self.wave));
+            text_center(r, banner, hh * 0.30, Color::new(0.3, 0.85, 1.0, a), 5.0 * ui);
         }
         if self.toast_t > 0.0 {
             let y = hh * 0.72 - (1.0 - clampf(self.toast_t, 0.0, 1.0)) * 10.0 * ui;
@@ -1534,7 +1581,7 @@ impl Scene for PlayScene {
         if self.in_intermission && self.wave > 0 && !self.dead {
             text_center(
                 r,
-                &format!("WAVE CLEARED  +{}", 50 * self.wave),
+                fmt_buf(&mut self.txt, format_args!("WAVE CLEARED  +{}", 50 * self.wave)),
                 hh * 0.42,
                 hex_a(0x4DFF88, clampf(self.intermission_t, 0.0, 1.0)),
                 2.0 * ui,
@@ -1555,11 +1602,12 @@ struct GameOverScene {
     s: SessionPtr,
     t: f32,
     leaving: bool,
+    txt: String,
 }
 
 impl GameOverScene {
     fn new(s: SessionPtr) -> Self {
-        GameOverScene { s, t: 0.0, leaving: false }
+        GameOverScene { s, t: 0.0, leaving: false, txt: String::new() }
     }
 }
 
@@ -1594,15 +1642,27 @@ impl Scene for GameOverScene {
         let s = self.s.borrow();
         r.fill_rect(Rect::new(vec2(0.0, 0.0), vec2(w, h)), Color::new(0.08, 0.01, 0.03, 0.72));
         text_center(r, "GAME OVER", h * 0.20, hex(0xFF4060), 7.0 * ui);
-        text_center(r, &format!("SCORE {}", s.last_score), h * 0.42, hex(0xFFE14D), 3.0 * ui);
         text_center(
             r,
-            &format!("WAVE {}   KILLS {}", s.last_wave, s.last_kills),
+            fmt_buf(&mut self.txt, format_args!("SCORE {}", s.last_score)),
+            h * 0.42,
+            hex(0xFFE14D),
+            3.0 * ui,
+        );
+        text_center(
+            r,
+            fmt_buf(&mut self.txt, format_args!("WAVE {}   KILLS {}", s.last_wave, s.last_kills)),
             h * 0.53,
             Color::new(1.0, 1.0, 1.0, 0.9),
             2.0 * ui,
         );
-        text_center(r, &format!("BEST {}  (WAVE {})", s.peak_score, s.peak_wave), h * 0.62, hex(0xA9B8FF), 2.0 * ui);
+        text_center(
+            r,
+            fmt_buf(&mut self.txt, format_args!("BEST {}  (WAVE {})", s.peak_score, s.peak_wave)),
+            h * 0.62,
+            hex(0xA9B8FF),
+            2.0 * ui,
+        );
         if self.t % 1.2 < 0.8 {
             text_center(r, "ENTER: RETRY     T: TITLE", h * 0.78, hex(0xFFE14D), 2.0 * ui);
         }
@@ -1681,6 +1741,14 @@ impl Game for Arena {
             seed: common.seed,
             autopilot: common.autopilot,
             art: Art::default(),
+            enemy_clips: [
+                AnimClip::new("move", art::EF_WALK0, art::EF_WALK1, 5.0, true),
+                AnimClip::new("flash", art::EF_FLASH, art::EF_FLASH, 1.0, false),
+                AnimClip::new("windup", art::EF_WINDUP, art::EF_WINDUP, 1.0, false),
+            ]
+            .into_iter()
+            .collect(),
+            pickup_clips: [AnimClip::new("pulse", 0, 1, 3.0, true)].into_iter().collect(),
             runs: 0,
             peak_score: 0,
             peak_wave: 0,
