@@ -1,0 +1,6 @@
+
+# low-end approximation (roadmap M2.7): 2,000 sprites at 640x360, whole process pinned to ONE core with taskset, best of 5
+# tier L machine not chosen yet: these numbers are this sandbox on one core, not a real low-end CPU
+render_sprites_2k_640x360                1.1247 ms/frame
+one-core prism_demo headless 600 frames: [demo] frame times: frames 599 mean 0.839 ms p50 0.679 ms p99 4.008 ms max 5.750 ms spread 5.91
+one-core prism_arena headless 600 frames: [arena] frame times: frames 599 mean 2.173 ms p50 1.760 ms p99 6.741 ms max 7.873 ms spread 3.83

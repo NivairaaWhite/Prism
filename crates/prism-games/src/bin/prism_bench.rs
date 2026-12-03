@@ -10,6 +10,8 @@
 //!                                     5 % worse. Lower is better for every metric here.
 //! ```
 //!
+//! Rows in `p99/p50` (frame-time spread) are informational and never fail the gate.
+//!
 //! A 5 % gate is only meaningful on a quiet, dedicated machine. On shared CI runners use a much
 //! looser threshold (CI uses 40) and read the trend, not one run.
 
@@ -197,7 +199,7 @@ fn render_fill_rects(w: i32, h: i32) -> f64 {
     time_frames(&mut e, w, true, 30)
 }
 
-fn engine_mixed_frame() -> f64 {
+fn mixed_engine() -> Engine {
     let mut e = headless(640, 360);
     let tex = e.add_texture(&checker(16));
     e.spawn_static_rect(vec2(320.0, 350.0), vec2(640.0, 20.0), Color::new(0.3, 0.3, 0.3, 1.0), 0);
@@ -212,11 +214,34 @@ fn engine_mixed_frame() -> f64 {
     for _ in 0..120 {
         e.step(0.0);
     }
+    e
+}
+
+fn engine_mixed_frame() -> f64 {
+    let mut e = mixed_engine();
     let t0 = Instant::now();
     for _ in 0..120 {
         e.step(0.0);
     }
     ms_since(t0) / 120.0 // whole frame: physics + animation + particles + render
+}
+
+/// Frame-time distribution of the same scene over 1,200 settled frames, from the engine's own histogram.
+/// `(median in ms, p99 / median)`; only the ratio is reported (informational, never gated: at sub-millisecond
+/// frame times it varies 3 to 6 between runs on a shared machine). The roadmap target for a paced, windowed run is a spread of 1.5 or less;
+/// an unpaced headless loop does different work every frame, so its spread is naturally larger. It is
+/// tracked here so a change that adds periodic spikes (a stall every N frames) shows up.
+fn engine_mixed_distribution() -> (f64, f64) {
+    let mut e = mixed_engine();
+    for _ in 0..600 {
+        e.step(0.0); // let the pile settle: the first frames do more physics work than the later ones
+    }
+    e.clear_frame_stats();
+    for _ in 0..1200 {
+        e.step(0.0);
+    }
+    let s = e.frame_stats();
+    (s.percentile_ms(50.0), s.spread())
 }
 
 fn state_hash_cost(n: usize) -> f64 {
@@ -298,6 +323,10 @@ fn main() -> ExitCode {
     if want("render_sprites_640x360") {
         bench.run("render_sprites_5k_640x360", "ms/frame", || render_sprites(640, 360, 5000, true));
     }
+    if want("render_sprites_2k_640x360") {
+        // the roadmap's low-end scene: 2,000 sprites at 640x360 must hold 60 fps (16.7 ms) on the weakest tier
+        bench.run("render_sprites_2k_640x360", "ms/frame", || render_sprites(640, 360, 2000, true));
+    }
     if want("render_sprites_1280x720") {
         bench.run("render_sprites_5k_1280x720", "ms/frame", || render_sprites(1280, 720, 5000, true));
     }
@@ -312,6 +341,9 @@ fn main() -> ExitCode {
     }
     if want("engine_mixed_frame") {
         bench.run("engine_mixed_frame_640x360", "ms/frame", engine_mixed_frame);
+    }
+    if want("frame_time_mixed_640x360") {
+        bench.run("frame_spread_mixed_640x360", "p99/p50", || engine_mixed_distribution().1);
     }
     if want("state_hash_100k") {
         bench.run("state_hash_100k", "ms", || state_hash_cost(100_000));
@@ -332,6 +364,9 @@ fn main() -> ExitCode {
         let mut worse = 0;
         println!("\n{:<34} {:>12} {:>12} {:>9}", "benchmark", "baseline", "now", "change");
         for r in &bench.results {
+            if r.unit == "p99/p50" {
+                continue; // a smoothness figure: reported above, too noisy to gate on
+            }
             let Some(&old) = base.get(&r.name).filter(|&&v| v > 0.0) else { continue };
             let pct = (r.value / old - 1.0) * 100.0;
             let bad = pct > threshold;

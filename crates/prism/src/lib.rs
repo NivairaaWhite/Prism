@@ -21,6 +21,7 @@ pub mod hash;
 pub mod image;
 pub mod input;
 pub mod jobs;
+pub mod pacing;
 pub mod particles;
 pub mod physics;
 pub mod quality;
@@ -31,6 +32,7 @@ pub mod renderer;
 #[allow(unsafe_code)]
 pub(crate) mod simd;
 pub mod software_renderer;
+pub mod stats;
 pub mod tilemap;
 pub mod types;
 #[cfg(feature = "window")]

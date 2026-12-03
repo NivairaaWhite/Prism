@@ -73,10 +73,70 @@ The packer is tested against layouts recorded from the C++ one.
 
 ## Quality ladder
 
-`EngineConfig::adaptive_quality` (on by default in windowed play with the example harness; turn off with
-`--no-adaptive`) watches the frame time and steps through five levels of render scale and particle count. It steps
-down only after sustained overload, steps up only after a long comfortable stretch, and backs off exponentially if a
-step up does not hold. It never touches the simulation.
+`EngineConfig::adaptive_quality` (off in the library default; the example harness turns it on for every windowed
+run and keeps it off headless so frame hashes stay reproducible; `--no-adaptive` turns it off) watches the frame
+time and steps through five levels of render scale and particle count:
+
+| level | render scale | particles |
+|---|---|---|
+| 0 | 100 % | 100 % |
+| 1 | 100 % | 50 % |
+| 2 | 75 % | 50 % |
+| 3 | 50 % | 25 % |
+| 4 | 35 % | 12.5 % |
+
+It steps down only after sustained overload (smoothed frame time above 1.25 x the budget for 20 frames), steps up
+only after 240 comfortable frames (below 0.85 x the budget), and doubles the wait when a step up does not hold, so a
+scene that is really too heavy settles instead of flapping. It never touches the simulation or the state hash.
+
+**What it measures.** The *work* of a frame: the time inside `Engine::step` minus the time the renderer spent
+waiting on purpose (`Renderer::take_pacing_wait_ms`: vsync pacing and the minimised-window sleep). Wall-clock frame time
+cannot be used: pacing pads every frame to the refresh interval, so a light scene still reports 16.7 ms and the
+ladder would never see headroom. (Found by testing in a real window: before this was fixed the ladder stepped down
+fine and then stayed at the floor for ever. `crates/prism/tests/window_ladder.rs` is the regression test.)
+
+**Verified** (Linux, Xvfb, 1280x720 window with vsync pacing): a scene of 400 changing full-screen translucent layers
+for 300 frames drives the scale 1.00 to 0.35 in four steps; once the layers stop it climbs back to level 0 within the
+test's 2,200 frames. Run it with
+`xvfb-run -a -s "-screen 0 1400x900x24" cargo test -p prism --test window_ladder -- --ignored --nocapture`.
+**Not verified:** Windows. To check there, run `prism_demo.exe --autopilot --size 3840x2160 --frame-report` and read
+the `[Prism] quality level N` lines on stderr.
+
+## Smoothness: frame times, pacing, idle cost
+
+* `Engine::frame_stats()` is a log-scale histogram of wall-clock frame times (no allocation, percentiles within about
+  4 %). `--frame-report` prints `frames, mean, p50, p99, max, spread` when a run ends; `spread` is p99 / p50 and the
+  target for a paced, windowed run is **1.5 or less**. `--frames N` now also ends a *windowed* run after N frames.
+* Measured on Linux (Xvfb, 1280x720, vsync pacing, 900 frames of `prism_demo --autopilot`): mean 16.667 ms, p50 16.743,
+  p99 16.743, max 19.6, **spread 1.00**. At 2560x1440, still inside the budget: p99 19.07, spread 1.14.
+  Heavy scenes widen it by design while the ladder reacts (3840x2160: spread 2.3).
+* Pacing (`pacing.rs`): the deadline advances by exactly one period (no drift), a frame more than one period late
+  restarts the schedule instead of bursting to catch up, and the last 250 microseconds of each wait are spent spinning
+  because an OS sleep can overshoot. The spin costs about 0.4 % of a core at 60 Hz; `PRISM_PACING_SPIN_US=0` turns it
+  off (pure sleep) and larger values trade CPU for steadiness, so it can be tuned on a machine without rebuilding.
+  **Windows is not measured**: run `scripts/measure.ps1` with `--frame-report` and compare spreads at
+  `PRISM_PACING_SPIN_US` of 0, 250 and 1000.
+* Idle cost: an unchanged picture is not rasterised (frame skipping, existing) **and now not copied to the window
+  either** (`WindowRenderer::present_count`, tested by `tests/window_idle.rs`), except after the first frame, an
+  expose or a resize. A minimised window is held to 30 frames per second even without vsync. Measured with
+  `scripts/measure.sh`: the static `prism_hello` scene costs **1.7 to 1.8 % of one core** (1.4 % with the spin off),
+  14.8 MB peak memory (Linux, Xvfb; the proposed target is 2 %).
+
+## SIMD (decision pending)
+
+`simd.rs` has SSE2 and NEON kernels behind a bit-identical scalar fallback, the only `unsafe` outside `ecs.rs`
+(roadmap decision #2 asked for approval first; it has not been given). It is bit-identical (kernel tests, every thread
+count, reference tests and goldens) but misses the roadmap's speed gate: scalar / SIMD time in a same-machine
+alternating A/B is **1.22 to 1.33x** for sprites at 720p and **1.12 to 1.19x** for alpha fills (gate: 1.3x on both),
+1.4x at 640x360. The scalar reference is already a packed two-lane integer loop, which is why SSE2 adds little.
+Raw numbers: `bench/SIMD_AB_linux_sandbox.txt`. The NEON path has never been compiled or run. Nothing was removed;
+the code stays until you decide.
+
+## Low-end approximation
+
+One core only (`taskset -c 0`, Linux sandbox): 2,000 sprites at 640x360 take 1.12 ms per frame, `prism_demo` 0.68 ms
+median and `prism_arena` 1.76 ms median per headless frame (`bench/LOWEND_linux_sandbox_one_core.txt`). That is
+one fast core of a server CPU, not the tier L machine, which still has to be chosen and measured.
 
 ## Image loading
 

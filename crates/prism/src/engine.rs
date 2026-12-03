@@ -29,7 +29,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::animation::update_animations;
 use crate::camera::Camera2D;
@@ -38,10 +38,12 @@ use crate::ecs::{Entity, World};
 use crate::hash::StateHasher;
 use crate::image::Image;
 use crate::input::{Input, Key};
+use crate::pacing::Pacer;
 use crate::particles::ParticleSystem;
 use crate::physics::{Physics, PhysicsConfig, PhysicsEvent};
 use crate::quality::{QualityConfig, QualityGovernor};
 use crate::renderer::{Backend, Renderer, RendererError, SpriteInstance, create_renderer};
+use crate::stats::FrameStats;
 use crate::tilemap::Tilemap;
 use crate::types::{Color, Rect, Rng, TextureId, Vec2, clampf, vec2};
 
@@ -202,6 +204,11 @@ struct DrawItem {
     entity: Entity,
 }
 
+/// Milliseconds of real work in a frame: its total minus time the renderer spent waiting on purpose.
+fn work_time_ms(total_ms: f64, waited_ms: f64) -> f64 {
+    (total_ms - waited_ms.max(0.0)).max(0.0)
+}
+
 pub struct Engine {
     pub world: World,
     pub physics: Physics,
@@ -247,6 +254,7 @@ pub struct Engine {
     last_wall: Option<Instant>,
     quality: QualityGovernor,
     base_particle_capacity: usize,
+    frame_stats: FrameStats,
 }
 
 impl Engine {
@@ -300,6 +308,7 @@ impl Engine {
             fps_timer: 0.0,
             fps_frames: 0,
             last_wall: None,
+            frame_stats: FrameStats::new(),
             quality,
             config,
         };
@@ -443,19 +452,26 @@ impl Engine {
 
     /// Runs until [`quit`](Self::quit) is called or the window is closed.
     pub fn run(&mut self) {
+        self.run_frames(u64::MAX);
+    }
+
+    /// Like [`run`](Self::run) but also stops after `frames` more frames. A windowed run that has to
+    /// end by itself (a benchmark, a smoke test, `--frames N`) uses this.
+    pub fn run_frames(&mut self, frames: u64) {
         let mut last = Instant::now();
-        while !self.quit {
+        let mut pacer = Pacer::new(f64::from(self.config.target_fps.max(1.0)));
+        let paced = self.config.target_fps > 0.0 && (!self.config.vsync || self.renderer.name() == "software");
+        let mut left = frames;
+        while !self.quit && left > 0 {
             let start = Instant::now();
             let dt = start.duration_since(last).as_secs_f32();
             last = start;
             if !self.step(dt) {
                 break;
             }
-            if self.config.target_fps > 0.0 && (!self.config.vsync || self.renderer.name() == "software") {
-                let target = Duration::from_secs_f64(1.0 / f64::from(self.config.target_fps));
-                if let Some(rest) = target.checked_sub(start.elapsed()) {
-                    std::thread::sleep(rest);
-                }
+            left -= 1;
+            if paced {
+                pacer.wait();
             }
         }
     }
@@ -485,6 +501,7 @@ impl Engine {
         if self.quit {
             return false;
         }
+        let step_started = Instant::now();
         self.apply_scene_change();
 
         if !frame_dt.is_finite() {
@@ -544,10 +561,14 @@ impl Engine {
 
         // Wall-clock FPS (display only; never feeds the simulation).
         let now = Instant::now();
+        let waited_ms = self.renderer.take_pacing_wait_ms();
         if let Some(last) = self.last_wall {
             let elapsed = now.duration_since(last).as_secs_f64();
             self.fps_timer += elapsed;
-            if self.quality.config().enabled && self.quality.observe(elapsed * 1000.0) {
+            self.frame_stats.record(elapsed * 1000.0);
+            // The ladder judges the *work* of the frame, not the sleep that pads it to the refresh rate.
+            let work_ms = work_time_ms(now.duration_since(step_started).as_secs_f64() * 1000.0, waited_ms);
+            if self.quality.config().enabled && self.quality.observe(work_ms) {
                 self.apply_quality();
             }
         }
@@ -670,6 +691,17 @@ impl Engine {
     /// Wall-clock frames per second (display only).
     pub fn fps(&self) -> f32 {
         self.fps
+    }
+
+    /// Wall-clock frame times since the engine started (or the last `clear`). Display and tuning only:
+    /// the simulation never reads it.
+    pub fn frame_stats(&self) -> &FrameStats {
+        &self.frame_stats
+    }
+
+    /// Forgets the recorded frame times (to skip warm-up or a loading screen).
+    pub fn clear_frame_stats(&mut self) {
+        self.frame_stats.clear();
     }
 
     // ---- debugging / testing ----
@@ -1661,5 +1693,13 @@ mod tests {
         let y = e.world.get::<Transform>(boxed).unwrap().position.y;
         assert!((y - 85.0).abs() < 1.5, "the box rests on the floor top (y = 90 minus half its height), got {y}");
         assert!(e.world.get::<RigidBody>(boxed).unwrap().on_ground);
+    }
+
+    #[test]
+    fn work_time_excludes_the_deliberate_wait() {
+        assert_eq!(work_time_ms(16.7, 6.7), 10.0);
+        assert_eq!(work_time_ms(16.7, 0.0), 16.7);
+        assert_eq!(work_time_ms(5.0, 9.0), 0.0, "a wait longer than the frame (clock skew) cannot go negative");
+        assert_eq!(work_time_ms(5.0, -3.0), 5.0, "a negative wait is ignored");
     }
 }

@@ -237,4 +237,24 @@ mod tests {
         g.reset();
         assert_eq!((g.level(), g.render_scale(), g.particle_fraction()), (0, 1.0, 1.0));
     }
+
+    #[test]
+    fn frames_padded_to_the_refresh_interval_hide_the_headroom() {
+        // Why the engine feeds the governor work time and not wall time: with vsync pacing every frame
+        // takes the full 16.7 ms however light the scene is, which is above the 0.85 * budget recovery line.
+        let mut g = on();
+        for _ in 0..2000 {
+            g.observe(40.0);
+        }
+        let low = g.level();
+        assert!(low > 0);
+        for _ in 0..20_000 {
+            g.observe(16.7); // light scene, padded by the pacing sleep
+        }
+        assert_eq!(g.level(), low, "padded frames can never look comfortable");
+        for _ in 0..20_000 {
+            g.observe(9.0); // the same frames with the sleep subtracted
+        }
+        assert!(g.level() < low, "work time shows the headroom and the ladder recovers");
+    }
 }
