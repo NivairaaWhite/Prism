@@ -311,6 +311,10 @@ fn main() -> ExitCode {
     if want("ecs_iterate_after_churn") {
         bench.run("ecs_iterate_after_churn_200k", "ns/entity", || ecs_churn_iterate(200_000, 2_000_000));
     }
+    if want("ecs_iterate_after_1m") {
+        // the roadmap's churn row: after 1,000,000 create/destroy cycles iteration must stay at 6 ns/entity or less
+        bench.run("ecs_iterate_after_1m_cycles", "ns/entity", || ecs_churn_iterate(100_000, 1_000_000));
+    }
     if want("ecs_create_destroy") {
         bench.run("ecs_create_destroy_pair", "ns/pair", || ecs_churn_ops(100_000, 1_000_000));
     }
