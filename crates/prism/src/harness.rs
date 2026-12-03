@@ -36,6 +36,7 @@ use std::process::ExitCode;
 use crate::engine::{Engine, EngineConfig, Scene, ScriptedKey};
 use crate::input::Key;
 use crate::renderer::Backend;
+use crate::stats::FrameStats;
 
 /// Writes a line to stdout, ignoring a closed pipe (`prism_demo ... | head` must not panic).
 macro_rules! say {
@@ -200,6 +201,8 @@ pub struct CommonOptions {
     pub print_hash: bool,
     pub help: bool,
     pub no_adaptive: bool,
+    /// Print the wall-clock frame-time summary (p50, p99, max) when the run ends.
+    pub frame_report: bool,
     /// Hex; `None` = no expectation.
     pub expect_state_hash: Option<String>,
     /// Path; `None` = off.
@@ -226,6 +229,7 @@ impl Default for CommonOptions {
             print_hash: false,
             help: false,
             no_adaptive: false,
+            frame_report: false,
             expect_state_hash: None,
             state_trace: None,
             frames: 0,
@@ -323,6 +327,7 @@ struct RunResult {
     summary: String,
     check: i32,
     unreached_shots: usize,
+    frame_times: FrameStats,
 }
 
 fn make_config<G: Game>(run: &Run<G::Options>, headless: bool) -> EngineConfig {
@@ -399,6 +404,7 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
         summary: G::summary(&engine, &run.game),
         check: G::check(&engine, &run.game),
         unreached_shots: if with_shots { fired.iter().filter(|&&b| !b).count() } else { 0 },
+        frame_times: engine.frame_stats().clone(),
     })
 }
 
@@ -410,7 +416,10 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
     cli.integer(
         "--frames",
         "N",
-        &format!("frames to simulate in headless mode (default {})", G::DEFAULT_FRAMES),
+        &format!(
+            "frames to run, then exit (headless default {}; a window runs until closed unless given)",
+            G::DEFAULT_FRAMES
+        ),
         1..=10_000_000,
         |r, v| r.common.frames = v as i32,
     );
@@ -444,6 +453,9 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
     cli.flag("--colliders", "start with the F2 collider overlay on", |r| r.common.debug_colliders = true);
     cli.flag("--stats", "start with the F1 stats overlay on", |r| r.common.debug_overlay = true);
     cli.flag("--no-adaptive", "keep full render quality even when frames run long", |r| r.common.no_adaptive = true);
+    cli.flag("--frame-report", "print frame-time statistics (p50, p99, max, spread) when the run ends", |r| {
+        r.common.frame_report = true;
+    });
     cli.flag("--hash", "accepted for compatibility (the frame hash is always printed)", |r| r.common.print_hash = true);
     cli.flag("--verify-determinism", "run twice from scratch and fail (exit 3) unless both final frames match", |r| {
         r.common.verify_determinism = true;
@@ -509,7 +521,15 @@ pub fn run_game_with_args<G: Game>(args: &[String]) -> i32 {
 fn execute<G: Game>(run: &Run<G::Options>) -> Result<i32, String> {
     let o = &run.common;
     if !o.headless {
-        new_engine::<G>(run, false)?.run();
+        let mut engine = new_engine::<G>(run, false)?;
+        if o.frames > 0 {
+            engine.run_frames(o.frames as u64);
+        } else {
+            engine.run();
+        }
+        if o.frame_report {
+            say!("[{}] frame times: {}", G::TAG, engine.frame_stats().summary());
+        }
         return Ok(0);
     }
 
@@ -518,6 +538,9 @@ fn execute<G: Game>(run: &Run<G::Options>) -> Result<i32, String> {
     let r = run_headless::<G>(run, frames, true)?;
     let summary = if r.summary.is_empty() { String::new() } else { format!(", {}", r.summary) };
     say!("[{tag}] {frames} frames{summary}, frame hash {:016x}, state hash {:016x}", r.hash, r.state_hash);
+    if o.frame_report {
+        say!("[{tag}] frame times: {}", r.frame_times.summary());
+    }
     if r.unreached_shots > 0 {
         eprintln!(
             "[{tag}] warning: {} --shot frame(s) were beyond --frames {frames} and never fired",

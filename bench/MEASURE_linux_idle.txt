@@ -1,0 +1,6 @@
+# measured 2026-12-03 with prism_hello 
+executable_size_bytes 3203160
+startup_median_ms n/a (no --headless support)
+peak_memory_kb 14840
+cpu_percent_of_one_core 1.80 (steady state, over 17.8 s after warm-up)
+# no frame report: pass --frames N --frame-report to a harness game for p50/p99/max

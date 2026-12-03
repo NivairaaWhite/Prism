@@ -1,0 +1,35 @@
+# SIMD (SSE2) vs the scalar fallback, same machine, alternating runs, best of 5 per row (ms/frame, lower is better)
+# machine: Intel(R) Xeon(R) Processor @ 2.10GHz, 2 vCPU, shared sandbox: expect 20-40% noise per row
+# 'scalar' = the same source with the x86_64 dispatch compiled out (cfg renamed), so only the kernels differ
+== simd round 1
+render_sprites_5k_640x360                1.9915 ms/frame
+render_sprites_5k_1280x720               2.2530 ms/frame
+render_alpha_rects_2k_1280x720           2.3381 ms/frame
+== scalar round 1
+render_sprites_5k_640x360                2.9483 ms/frame
+render_sprites_5k_1280x720               3.0800 ms/frame
+render_alpha_rects_2k_1280x720           3.0010 ms/frame
+== simd round 2
+render_sprites_5k_640x360                1.9049 ms/frame
+render_sprites_5k_1280x720               2.2052 ms/frame
+render_alpha_rects_2k_1280x720           2.4005 ms/frame
+== scalar round 2
+render_sprites_5k_640x360                3.1683 ms/frame
+render_sprites_5k_1280x720               3.2823 ms/frame
+render_alpha_rects_2k_1280x720           2.6293 ms/frame
+== simd round 3
+render_sprites_5k_640x360                2.0374 ms/frame
+render_sprites_5k_1280x720               2.3615 ms/frame
+render_alpha_rects_2k_1280x720           2.9773 ms/frame
+== scalar round 3
+render_sprites_5k_640x360                2.7371 ms/frame
+render_sprites_5k_1280x720               2.6966 ms/frame
+render_alpha_rects_2k_1280x720           3.5359 ms/frame
+
+# summary (scalar time / SIMD time; the roadmap gate is >= 1.3 on the sprite AND fill benchmarks at 720p)
+render_sprites_5k_640x360          best-of-rounds 1.44x   mean-of-rounds 1.49x
+render_sprites_5k_1280x720         best-of-rounds 1.22x   mean-of-rounds 1.33x
+render_alpha_rects_2k_1280x720     best-of-rounds 1.12x   mean-of-rounds 1.19x
+# an earlier A/B in the same sandbox (3 alternating runs) gave about 1.2x for sprites at 720p and 1.0 to 1.1x for alpha fills
+# verdict: sprites at 720p are borderline (1.2 to 1.3x), alpha fills miss (1.1 to 1.2x). The scalar reference is already a packed two-lane SWAR loop,
+# which is why SSE2 adds little. Kept, NOT removed: the roadmap says to report the numbers and ask first (decision #2, also the unsafe approval).

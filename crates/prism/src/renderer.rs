@@ -137,6 +137,13 @@ pub trait Renderer {
     fn stats(&self) -> RenderStats {
         RenderStats::default()
     }
+    /// Milliseconds this renderer spent *waiting* (vsync pacing, a minimised window) inside the frame
+    /// since the last call, then resets to zero. The quality ladder subtracts it: a frame padded out to
+    /// the refresh interval by a sleep is not a slow frame, and counting the sleep would stop the ladder
+    /// from ever seeing headroom. Renderers that never wait keep the default.
+    fn take_pacing_wait_ms(&mut self) -> f64 {
+        0.0
+    }
     /// Executes anything still queued (the rasteriser defers drawing).
     fn flush(&mut self) {}
 

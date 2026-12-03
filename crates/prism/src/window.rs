@@ -20,6 +20,7 @@ use winit::window::{Window, WindowId};
 
 use crate::image::Image;
 use crate::input::{Input, Key, MouseButton};
+use crate::pacing::Pacer;
 use crate::renderer::{RenderStats, Renderer, RendererError, SpriteInstance};
 use crate::software_renderer::SoftwareRenderer;
 use crate::types::{Color, IRect, Rect, TextureId, Vec2, vec2};
@@ -242,7 +243,15 @@ pub struct WindowRenderer {
     held_buttons: Vec<MouseButton>,
     cursor: PhysicalPosition<f64>,
     vsync: bool,
-    last_present: Instant,
+    pacer: Pacer,
+    /// The monitor's refresh rate in Hz, re-queried every 120 frames (the query is not free everywhere).
+    refresh_hz: f64,
+    frames_since_refresh_query: u32,
+    /// Something has been shown at least once since the window opened.
+    presented: bool,
+    /// Time spent in `pace()` since `take_pacing_wait_ms` was last called.
+    waited: Duration,
+    presents: u64,
     present_error_logged: bool,
 }
 
@@ -295,9 +304,19 @@ impl WindowRenderer {
             held_buttons: Vec::new(),
             cursor: PhysicalPosition::new(0.0, 0.0),
             vsync,
-            last_present: Instant::now(),
+            pacer: Pacer::new(60.0),
+            refresh_hz: 60.0,
+            frames_since_refresh_query: u32::MAX, // query on the first frame
+            presented: false,
+            waited: Duration::ZERO,
+            presents: 0,
             present_error_logged: false,
         })
+    }
+
+    /// How many times the picture has been copied to the window. A static scene stops adding to it.
+    pub fn present_count(&self) -> u64 {
+        self.presents
     }
 
     /// Where the frame sits inside the window right now.
@@ -324,19 +343,40 @@ impl WindowRenderer {
             eprintln!("[Prism] presenting to the window failed: {e}");
             self.present_error_logged = true;
         }
+        self.presented = true;
+        self.presents += 1;
         self.app.dirty = false;
     }
 
-    /// Sleeps off the rest of the refresh interval (only when `vsync` was requested).
+    fn minimised(&self) -> bool {
+        let size = self.window.inner_size();
+        size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true)
+    }
+
+    /// Sleeps off the rest of the refresh interval when `vsync` was requested. A minimised window is
+    /// always held to 30 frames per second, even without vsync, so a hidden game does not spin a core.
     fn pace(&mut self) {
-        if self.vsync {
-            let millihertz = self.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
-            let interval = Duration::from_secs_f64(1000.0 / f64::from(millihertz.clamp(24_000, 360_000)));
-            if let Some(rest) = interval.checked_sub(self.last_present.elapsed()) {
-                std::thread::sleep(rest);
-            }
+        let minimised = self.minimised();
+        if !self.vsync && !minimised {
+            self.pacer.reset();
+            return;
         }
-        self.last_present = Instant::now();
+        let hz = if minimised {
+            30.0
+        } else {
+            if self.frames_since_refresh_query >= 120 {
+                self.frames_since_refresh_query = 0;
+                let millihertz =
+                    self.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
+                self.refresh_hz = f64::from(millihertz.clamp(24_000, 360_000)) / 1000.0;
+            }
+            self.frames_since_refresh_query += 1;
+            self.refresh_hz
+        };
+        self.pacer.set_hz(hz);
+        let t = Instant::now();
+        self.pacer.wait();
+        self.waited += t.elapsed();
     }
 }
 
@@ -389,7 +429,11 @@ impl Renderer for WindowRenderer {
 
     fn end_frame(&mut self) {
         self.inner.end_frame();
-        self.present();
+        // An unchanged picture is not copied and presented again (an idle scene costs almost nothing);
+        // exposing or resizing the window, or the first frame, still presents.
+        if !self.inner.stats().skipped_unchanged || self.app.dirty || !self.presented {
+            self.present();
+        }
         self.pace();
     }
 
@@ -427,6 +471,10 @@ impl Renderer for WindowRenderer {
 
     fn stats(&self) -> RenderStats {
         self.inner.stats()
+    }
+
+    fn take_pacing_wait_ms(&mut self) -> f64 {
+        std::mem::take(&mut self.waited).as_secs_f64() * 1000.0
     }
 
     fn flush(&mut self) {
