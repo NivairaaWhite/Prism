@@ -134,10 +134,10 @@ pub struct ContactPoint {
 
 // ───────────────────────────── hashing helpers ─────────────────────────────
 
-/// A small, fast hasher for the broadphase and contact sets. Iteration order of these containers
+/// A small, fast hasher for the contact and trigger sets. Iteration order of these containers
 /// never reaches the simulation (everything that is iterated is sorted first), so the hash only has
-/// to be quick and well distributed; the splitmix64 finaliser keeps grid keys (`x << 32 ^ y`)
-/// from clustering in the low bits.
+/// to be quick and well distributed; the splitmix64 finaliser keeps pair keys from clustering in
+/// the low bits.
 #[derive(Default)]
 struct FastHasher(u64);
 
@@ -369,6 +369,146 @@ impl Body {
     }
 }
 
+/// The broadphase grid: a flat, reusable multimap from cell key to the bodies whose box touches that cell.
+///
+/// Built in three steps per call (`begin`, `add` for every body/cell, `finish`) into a handful of `Vec`s that keep
+/// their capacity, so steady-state frames never touch the allocator (a hash map of `Vec`s allocated one vector for
+/// every cell a moving body entered for the first time). Cells are numbered in first-use order and the bodies of a
+/// cell are listed in the order they were added (ascending body index); lookups only ever return those slices, so the
+/// result does not depend on the hash function or the table size.
+#[derive(Debug, Default)]
+struct CellGrid {
+    /// Open-addressing table (linear probing, load <= 1/2) of cell ids; `CELL_NONE` marks an empty slot.
+    index: Vec<u32>,
+    cells: Vec<GridCell>,
+    /// `(cell id, body)` in the order added; turned into `entries` by `finish`.
+    pending: Vec<(u32, u32)>,
+    /// Bodies grouped by cell.
+    entries: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GridCell {
+    key: i64,
+    /// Start of this cell's run in `entries` (after `finish`).
+    first: u32,
+    count: u32,
+    /// Position of this cell in `index`.
+    slot: u32,
+}
+
+const CELL_NONE: u32 = u32::MAX;
+
+#[inline]
+fn hash_cell(key: i64) -> usize {
+    ((key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize
+}
+
+impl CellGrid {
+    fn begin(&mut self) {
+        if self.index.len() > (1 << 16) && self.cells.len() * 16 < self.index.len() {
+            self.index = Vec::new(); // a one-off spike no longer needs its table
+        } else {
+            for c in &self.cells {
+                self.index[c.slot as usize] = CELL_NONE;
+            }
+        }
+        self.cells.clear();
+        self.pending.clear();
+        self.entries.clear();
+    }
+
+    fn clear(&mut self) {
+        self.begin();
+        self.index = Vec::new();
+        self.cells = Vec::new();
+        self.pending = Vec::new();
+        self.entries = Vec::new();
+    }
+
+    fn grow(&mut self) {
+        let len = (self.index.len() * 2).max(64);
+        self.index.clear();
+        self.index.resize(len, CELL_NONE);
+        let mask = len - 1;
+        for (id, c) in self.cells.iter_mut().enumerate() {
+            let mut s = hash_cell(c.key) & mask;
+            while self.index[s] != CELL_NONE {
+                s = (s + 1) & mask;
+            }
+            self.index[s] = id as u32;
+            c.slot = s as u32;
+        }
+    }
+
+    #[inline]
+    fn add(&mut self, key: i64, body: u32) {
+        if (self.cells.len() + 1) * 2 > self.index.len() {
+            self.grow();
+        }
+        let mask = self.index.len() - 1;
+        let mut s = hash_cell(key) & mask;
+        let id = loop {
+            let id = self.index[s];
+            if id == CELL_NONE {
+                let id = self.cells.len() as u32;
+                self.index[s] = id;
+                self.cells.push(GridCell { key, first: 0, count: 0, slot: s as u32 });
+                break id;
+            }
+            if self.cells[id as usize].key == key {
+                break id;
+            }
+            s = (s + 1) & mask;
+        };
+        self.cells[id as usize].count += 1;
+        self.pending.push((id, body));
+    }
+
+    /// Lays the added bodies out cell by cell. Walking `pending` backwards while moving each cell's write
+    /// position down from its end keeps every run in insertion order.
+    fn finish(&mut self) {
+        let mut end = 0u32;
+        for c in &mut self.cells {
+            end += c.count;
+            c.first = end;
+        }
+        self.entries.clear();
+        self.entries.resize(end as usize, 0);
+        for &(id, body) in self.pending.iter().rev() {
+            let c = &mut self.cells[id as usize];
+            c.first -= 1;
+            self.entries[c.first as usize] = body;
+        }
+    }
+
+    /// Sizes of every buffer, so tests can check that steady-state builds reuse them.
+    #[cfg(test)]
+    fn footprint(&self) -> (usize, usize, usize, usize) {
+        (self.index.len(), self.cells.capacity(), self.pending.capacity(), self.entries.capacity())
+    }
+
+    #[inline]
+    fn cell(&self, key: i64) -> &[u32] {
+        if self.cells.is_empty() {
+            return &[];
+        }
+        let mask = self.index.len() - 1;
+        let mut s = hash_cell(key) & mask;
+        loop {
+            let id = self.index[s];
+            if id == CELL_NONE {
+                return &[];
+            }
+            let c = &self.cells[id as usize];
+            if c.key == key {
+                return &self.entries[c.first as usize..(c.first + c.count) as usize];
+            }
+            s = (s + 1) & mask;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Pair {
     a: u32,
@@ -395,7 +535,9 @@ pub struct Physics {
     solid_pairs: Vec<Pair>,
     trigger_pairs: Vec<Pair>,
 
-    grid: HashMap<i64, Vec<u32>, FastBuild>,
+    grid: CellGrid,
+    /// Grid cell range `[x0, x1, y0, y1]` of every body's box, computed once per build and used by both passes.
+    ranges: Vec<[i32; 4]>,
     large: Vec<u32>,
     cand: Vec<u32>,
     stamp: Vec<u32>,
@@ -582,8 +724,16 @@ impl Physics {
     /// A non-positive or non-finite `dt` does nothing.
     pub fn step(&mut self, world: &mut World, dt: f32) -> Vec<PhysicsEvent> {
         let mut events = Vec::new();
+        self.step_into(world, dt, &mut events);
+        events
+    }
+
+    /// Like [`step`](Self::step), but the events are written into `events` (cleared first), so a caller that
+    /// keeps the vector between steps does not allocate for them once it has reached its high-water mark.
+    pub fn step_into(&mut self, world: &mut World, dt: f32, events: &mut Vec<PhysicsEvent>) {
+        events.clear();
         if !dt.is_finite() || dt <= 0.0 {
-            return events;
+            return;
         }
 
         self.sanitize(world);
@@ -654,12 +804,11 @@ impl Physics {
         }
         std::mem::swap(&mut self.contacts_prev, &mut self.log.now);
 
-        self.trigger_events(world, &mut events);
+        self.trigger_events(world, events);
 
         for &e in &self.faulted {
             events.push(PhysicsEvent::Fault(PhysicsFault { entity: e }));
         }
-        events
     }
 
     /// Nearest collider hit by a ray, if any. `direction` need not be normalised.
@@ -893,8 +1042,20 @@ impl Physics {
     }
 
     fn build_pairs(&mut self) {
-        let Physics { config, bodies, grid, large, cand, stamp, is_large, epoch, solid_pairs, trigger_pairs, .. } =
-            self;
+        let Physics {
+            config,
+            bodies,
+            grid,
+            ranges,
+            large,
+            cand,
+            stamp,
+            is_large,
+            epoch,
+            solid_pairs,
+            trigger_pairs,
+            ..
+        } = self;
         solid_pairs.clear();
         trigger_pairs.clear();
         let n = bodies.len();
@@ -902,12 +1063,8 @@ impl Physics {
             return;
         }
 
-        for cell in grid.values_mut() {
-            cell.clear();
-        }
-        if grid.len() > 8192 {
-            grid.clear(); // memory heuristic only: the cells are rebuilt from scratch every call
-        }
+        grid.begin();
+        ranges.clear();
         large.clear();
         is_large.clear();
         is_large.resize(n, 0);
@@ -923,6 +1080,7 @@ impl Physics {
         for (i, b) in bodies.iter().enumerate() {
             let r = &b.aabb;
             let (x0, x1, y0, y1) = (to_cell(r.min.x), to_cell(r.max.x), to_cell(r.min.y), to_cell(r.max.y));
+            ranges.push([x0, x1, y0, y1]);
             if (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1) > 256 {
                 large.push(i as u32); // huge collider: test against everything
                 is_large[i] = 1;
@@ -930,10 +1088,11 @@ impl Physics {
             }
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    grid.entry(cell_key(x, y)).or_default().push(i as u32);
+                    grid.add(cell_key(x, y), i as u32);
                 }
             }
         }
+        grid.finish();
 
         for (i, bi) in bodies.iter().enumerate() {
             if !bi.movable {
@@ -962,14 +1121,11 @@ impl Physics {
                     consider(j);
                 }
             } else {
-                let r = &bi.aabb;
-                let (x0, x1, y0, y1) = (to_cell(r.min.x), to_cell(r.max.x), to_cell(r.min.y), to_cell(r.max.y));
+                let [x0, x1, y0, y1] = ranges[i as usize];
                 for y in y0..=y1 {
                     for x in x0..=x1 {
-                        if let Some(cell) = grid.get(&cell_key(x, y)) {
-                            for &j in cell {
-                                consider(j);
-                            }
+                        for &j in grid.cell(cell_key(x, y)) {
+                            consider(j);
                         }
                     }
                 }
@@ -1577,12 +1733,69 @@ mod tests {
                 p.solid_pairs.capacity(),
                 p.trigger_pairs.capacity(),
                 p.cand.capacity(),
-                p.grid.len(),
+                p.grid.footprint(),
+                p.ranges.capacity(),
                 p.exits.capacity(),
             )
         };
         let settled = caps(&s.p);
         s.step(240);
         assert_eq!(caps(&s.p), settled);
+    }
+
+    /// The flat grid answers exactly like a naive map of vectors: same members, in the order they were added,
+    /// through table growth, key collisions and reuse across builds.
+    #[test]
+    fn cell_grid_matches_a_naive_multimap() {
+        let mut g = CellGrid::default();
+        let mut seed = 12345u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        for round in 0..6 {
+            let n = [3usize, 40, 700, 5000, 20, 0][round];
+            let span = [4i32, 6, 30, 90, 3, 1][round];
+            g.begin();
+            let mut naive: std::collections::BTreeMap<i64, Vec<u32>> = Default::default();
+            for body in 0..n as u32 {
+                for _ in 0..1 + next() % 3 {
+                    let (x, y) = ((next() % span as u32) as i32 - span / 2, (next() % span as u32) as i32 - span / 2);
+                    // every body is added to a given cell at most once, as the broadphase does
+                    let list = naive.entry(cell_key(x, y)).or_default();
+                    if list.last() != Some(&body) {
+                        list.push(body);
+                        g.add(cell_key(x, y), body);
+                    }
+                }
+            }
+            g.finish();
+            for (k, v) in &naive {
+                assert_eq!(g.cell(*k), v.as_slice(), "round {round} key {k}");
+            }
+            for probe in [cell_key(1000, 1000), cell_key(-1, 7777), 0, i64::MAX, i64::MIN] {
+                if !naive.contains_key(&probe) {
+                    assert!(g.cell(probe).is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_grid_reuses_its_buffers() {
+        let mut g = CellGrid::default();
+        let build = |g: &mut CellGrid, shift: i32| {
+            g.begin();
+            for b in 0..500u32 {
+                g.add(cell_key(b as i32 % 40 + shift, b as i32 / 40), b);
+            }
+            g.finish();
+        };
+        build(&mut g, 0);
+        let settled = g.footprint();
+        for shift in 1..50 {
+            build(&mut g, shift); // the same shape moving over fresh cells, as a scrolling level does
+            assert_eq!(g.footprint(), settled);
+        }
     }
 }

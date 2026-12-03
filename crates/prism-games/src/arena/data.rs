@@ -289,9 +289,17 @@ pub fn wave_budget(wave: i32, difficulty: f32) -> i32 {
 /// state. Guarantees: never empty, only types whose `min_wave` has been reached, and the sum of the
 /// costs never exceeds the budget (except for the single forced fallback unit when even the
 /// cheapest allowed type does not fit).
+#[allow(dead_code)] // by-value convenience; the game itself plans into a reused list
 pub fn plan_wave(wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng) -> Vec<usize> {
-    let mut budget = wave_budget(wave, difficulty);
     let mut plan = Vec::new();
+    plan_wave_into(wave, difficulty, max_units, rng, &mut plan);
+    plan
+}
+
+/// [`plan_wave`] into a caller-owned list (cleared first), so planning a wave reuses the list's allocation.
+pub fn plan_wave_into(wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng, plan: &mut Vec<usize>) {
+    plan.clear();
+    let mut budget = wave_budget(wave, difficulty);
     let limit = max_units.max(1) as usize;
     while plan.len() < limit {
         let mut total = 0;
@@ -322,7 +330,6 @@ pub fn plan_wave(wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng) -> V
     if plan.is_empty() {
         plan.push(0);
     }
-    plan
 }
 
 // ───────────────────────────── maps ─────────────────────────────
@@ -489,11 +496,13 @@ pub struct FlowField {
     tx: i32,
     ty: i32,
     dist: Vec<i32>,
+    /// Breadth-first frontier, kept between builds so rebuilding the field does not allocate.
+    queue: Vec<usize>,
 }
 
 impl Default for FlowField {
     fn default() -> Self {
-        FlowField { cols: 0, rows: 0, tx: -1, ty: -1, dist: Vec::new() }
+        FlowField { cols: 0, rows: 0, tx: -1, ty: -1, dist: Vec::new(), queue: Vec::new() }
     }
 }
 
@@ -505,23 +514,24 @@ impl FlowField {
     pub fn build(&mut self, m: &ArenaMap, tx: i32, ty: i32) {
         self.cols = m.cols;
         self.rows = m.nrows;
-        let solid: Vec<bool> = m.rows.iter().flat_map(|r| r.bytes().map(|c| c == b'#')).collect();
+        // Tiles outside the rows' text count as walls.
+        let solid = |x: i32, y: i32| m.rows[y as usize].as_bytes().get(x as usize).is_none_or(|&c| c == b'#');
         self.dist.clear();
-        self.dist.resize(solid.len(), -1);
+        self.dist.resize(self.cols as usize * self.rows as usize, -1);
+        self.queue.clear();
         self.tx = -1;
         self.ty = -1;
-        if tx < 0 || ty < 0 || tx >= self.cols || ty >= self.rows || solid[self.idx(tx, ty)] {
+        if tx < 0 || ty < 0 || tx >= self.cols || ty >= self.rows || solid(tx, ty) {
             return;
         }
         self.tx = tx;
         self.ty = ty;
         let start = self.idx(tx, ty);
-        let mut queue = Vec::with_capacity(solid.len());
-        queue.push(start);
+        self.queue.push(start);
         self.dist[start] = 0;
         let mut head = 0;
-        while head < queue.len() {
-            let i = queue[head];
+        while head < self.queue.len() {
+            let i = self.queue[head];
             head += 1;
             let (x, y) = (i as i32 % self.cols, i as i32 / self.cols);
             for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
@@ -529,11 +539,11 @@ impl FlowField {
                     continue;
                 }
                 let j = self.idx(nx, ny);
-                if solid[j] || self.dist[j] >= 0 {
+                if solid(nx, ny) || self.dist[j] >= 0 {
                     continue;
                 }
                 self.dist[j] = self.dist[i] + 1;
-                queue.push(j);
+                self.queue.push(j);
             }
         }
     }

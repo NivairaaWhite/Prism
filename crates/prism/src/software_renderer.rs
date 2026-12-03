@@ -540,8 +540,19 @@ struct FrameData<'a> {
     clear: Option<u32>,
 }
 
+thread_local! {
+    /// Per-thread scratch for the source-column table of scaled sprites: grown once to the widest sprite a thread has
+    /// drawn, then reused, so rasterising allocates nothing in steady state. It is overwritten for every sprite, so
+    /// which thread draws which band cannot change a pixel.
+    static XMAP: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Executes every command binned to band `index` (`px` is that band's rows, `bin` its command list).
 fn run_band(f: FrameData<'_>, index: usize, px: &mut [u32], bin: &[u32]) {
+    XMAP.with_borrow_mut(|xmap| run_band_with(f, index, px, bin, xmap));
+}
+
+fn run_band_with(f: FrameData<'_>, index: usize, px: &mut [u32], bin: &[u32], xmap: &mut Vec<i32>) {
     let FrameData { cmds, textures, w, band_h, clear } = f;
     let y0 = index as i32 * band_h;
     let rows = (px.len() / w as usize) as i32;
@@ -549,7 +560,6 @@ fn run_band(f: FrameData<'_>, index: usize, px: &mut [u32], bin: &[u32]) {
     if let Some(clear_px) = clear {
         band.px.fill(clear_px);
     }
-    let mut xmap = Vec::new();
     for &idx in bin {
         let c = &cmds[idx as usize];
         let src = match c.tex {
@@ -572,7 +582,7 @@ fn run_band(f: FrameData<'_>, index: usize, px: &mut [u32], bin: &[u32]) {
                 let pc = pack(c.m[0] as u32, c.m[1] as u32, c.m[2] as u32, c.m[3] as u32);
                 raster_fill(&mut band, c.x0, c.x1, c.y0, c.y1, pc, c.blend);
             }
-            Kind::Sprite => raster_sprite(&mut band, c, &src, &mut xmap),
+            Kind::Sprite => raster_sprite(&mut band, c, &src, xmap),
             Kind::SpriteRot => match c.blend {
                 BLEND_ALPHA => rot_rows::<BLEND_ALPHA>(&mut band, c, &src),
                 BLEND_ADDITIVE => rot_rows::<BLEND_ADDITIVE>(&mut band, c, &src),
@@ -597,6 +607,8 @@ pub struct SoftwareRenderer {
     /// Window-resolution read-back copy of `buf`.
     out: Image,
     out_valid: bool,
+    /// Source column per output column, rebuilt in place when the picture is upscaled.
+    col_table: Vec<usize>,
     jobs: JobSystem,
     textures: Vec<Tex>,
     cmds: Vec<Cmd>,
@@ -629,6 +641,7 @@ impl SoftwareRenderer {
             buf: Vec::new(),
             out: Image::default(),
             out_valid: false,
+            col_table: Vec::new(),
             jobs: JobSystem::new(JobSystem::auto_threads(4)),
             textures: Vec::new(),
             cmds: Vec::new(),
@@ -733,10 +746,12 @@ impl SoftwareRenderer {
             }
         } else {
             // nearest-neighbour upscale; the source column table is built once per frame
-            let xs: Vec<usize> = (0..w).map(|x| x * iw / w).collect();
+            self.col_table.clear();
+            self.col_table.extend((0..w).map(|x| x * iw / w));
+            let xs = &self.col_table;
             for (y, drow) in self.out.pixels.chunks_exact_mut(w * 4).enumerate() {
                 let srow = &self.buf[(y * ih / h) * iw..][..iw];
-                for (d, &sx) in drow.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+                for (d, &sx) in drow.as_chunks_mut::<4>().0.iter_mut().zip(xs) {
                     d.copy_from_slice(&srow[sx].to_le_bytes());
                 }
             }

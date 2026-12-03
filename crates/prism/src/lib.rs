@@ -40,7 +40,7 @@ pub mod window;
 
 /// Everything a game usually needs.
 pub mod prelude {
-    pub use crate::animation::{AnimClip, Animator};
+    pub use crate::animation::{AnimClip, Animator, Clips};
     pub use crate::atlas::{Atlas, AtlasBuilder, AtlasOptions};
     pub use crate::camera::Camera2D;
     pub use crate::components::*;

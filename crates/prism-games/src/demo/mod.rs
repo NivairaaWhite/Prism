@@ -16,6 +16,8 @@
 
 mod art;
 
+use std::fmt::Write as _;
+
 use prism::harness::{CommonOptions, Game, GameCli};
 use prism::prelude::*;
 
@@ -128,6 +130,8 @@ struct PlatformerScene {
     tile_dirt: TextureId,
     tile_grass: TextureId,
     tile_plank: TextureId,
+    /// HUD text, rewritten in place each frame.
+    hud: String,
 }
 
 impl PlatformerScene {
@@ -152,6 +156,7 @@ impl PlatformerScene {
             tile_dirt: 0,
             tile_grass: 0,
             tile_plank: 0,
+            hud: String::new(),
         }
     }
 
@@ -556,9 +561,10 @@ impl Scene for PlatformerScene {
     fn on_render(&mut self, e: &mut Engine) {
         let (w, h) = (e.renderer.width() as f32, e.renderer.height() as f32);
         let r = &mut e.renderer;
-        let hud = format!("COINS {}/{}", self.coins_got, self.coins_total);
-        r.draw_text(&hud, vec2(18.0, 18.0), Color::new(0.0, 0.0, 0.0, 0.6), 3.0);
-        r.draw_text(&hud, vec2(16.0, 16.0), Color::from_hex(0xFFE066), 3.0);
+        self.hud.clear();
+        let _ = write!(self.hud, "COINS {}/{}", self.coins_got, self.coins_total);
+        r.draw_text(&self.hud, vec2(18.0, 18.0), Color::new(0.0, 0.0, 0.0, 0.6), 3.0);
+        r.draw_text(&self.hud, vec2(16.0, 16.0), Color::from_hex(0xFFE066), 3.0);
         if self.coins_got == self.coins_total && self.coins_total > 0 {
             let msg = "ALL COINS COLLECTED - PRESS R TO PLAY AGAIN";
             let sz = r.measure_text(msg, 2.0);

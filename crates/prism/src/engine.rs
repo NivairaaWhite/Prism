@@ -29,6 +29,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
+use std::fmt::Write as _;
 use std::time::Instant;
 
 use crate::animation::update_animations;
@@ -255,6 +256,10 @@ pub struct Engine {
     quality: QualityGovernor,
     base_particle_capacity: usize,
     frame_stats: FrameStats,
+    /// Scratch buffers reused every step so the steady-state frame does not allocate.
+    physics_events: Vec<PhysicsEvent>,
+    expired: Vec<Entity>,
+    title_buf: String,
 }
 
 impl Engine {
@@ -309,6 +314,9 @@ impl Engine {
             fps_frames: 0,
             last_wall: None,
             frame_stats: FrameStats::new(),
+            physics_events: Vec::new(),
+            expired: Vec::new(),
+            title_buf: String::new(),
             quality,
             config,
         };
@@ -578,8 +586,15 @@ impl Engine {
             self.fps = (f64::from(self.fps_frames) / self.fps_timer) as f32;
             self.fps_timer = 0.0;
             self.fps_frames = 0;
-            let title = format!("{} | {} FPS | entities: {}", self.config.title, self.fps as i32, self.world.len());
-            self.renderer.set_title(&title);
+            self.title_buf.clear();
+            let _ = write!(
+                self.title_buf,
+                "{} | {} FPS | entities: {}",
+                self.config.title,
+                self.fps as i32,
+                self.world.len()
+            );
+            self.renderer.set_title(&self.title_buf);
         }
         !self.quit
     }
@@ -600,7 +615,8 @@ impl Engine {
         let dt = self.fixed_dt as f32;
         self.world.each::<&mut Transform>(|_, t| t.prev_position = t.position);
         self.with_scene(|s, e| s.on_fixed_update(e, dt));
-        let events = self.physics.step(&mut self.world, dt);
+        let mut events = std::mem::take(&mut self.physics_events);
+        self.physics.step_into(&mut self.world, dt, &mut events);
         for ev in &events {
             // A fault is only worth reporting while its entity still exists: an earlier handler may have destroyed it.
             if let PhysicsEvent::Fault(f) = ev
@@ -610,16 +626,19 @@ impl Engine {
             }
             self.with_scene(|s, e| s.on_physics_event(e, ev));
         }
-        let mut expired = Vec::new();
+        self.physics_events = events;
+        let mut expired = std::mem::take(&mut self.expired);
+        expired.clear();
         self.world.each::<&mut Lifetime>(|e, l| {
             l.remaining -= dt;
             if l.remaining <= 0.0 {
                 expired.push(e);
             }
         });
-        for e in expired {
+        for &e in &expired {
             self.world.destroy(e);
         }
+        self.expired = expired;
         self.sim_time += self.fixed_dt;
         self.fixed_steps += 1;
     }
