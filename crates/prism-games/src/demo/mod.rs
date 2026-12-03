@@ -16,9 +16,7 @@
 
 mod art;
 
-use std::process::ExitCode;
-
-use prism::harness::{CommonOptions, Game, GameCli, run_game};
+use prism::harness::{CommonOptions, Game, GameCli};
 use prism::prelude::*;
 
 // ───────────────────────────── level ─────────────────────────────
@@ -582,9 +580,9 @@ impl Scene for PlatformerScene {
 
 // ───────────────────────────── command line ─────────────────────────────
 
-struct Demo;
+pub struct Demo;
 
-struct DemoOptions {
+pub struct DemoOptions {
     expect_coins: i64,
 }
 
@@ -631,10 +629,6 @@ impl Game for Demo {
         }
         0
     }
-}
-
-fn main() -> ExitCode {
-    run_game::<Demo>()
 }
 
 #[cfg(test)]

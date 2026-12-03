@@ -196,7 +196,7 @@ clips), `ParticleSystem`, `Camera2D` (smooth follow, bounds, trauma shake), acti
 
 ## Make your own game
 
-Copy `crates/prism-games/src/bin/prism_arena/` (data-driven) or `prism_demo/`. A game is a `Game` impl plus scenes;
+Copy `crates/prism-games/src/arena/` (data-driven) or `src/demo/`, plus the one-line `src/bin/prism_arena.rs`. A game is a `Game` impl plus scenes;
 the harness gives it every flag above, headless runs and the determinism check:
 
 ```rust

@@ -485,6 +485,20 @@ pub fn run_game<G: Game>() -> ExitCode {
     ExitCode::from(u8::try_from(run_game_with_args::<G>(&args)).unwrap_or(1))
 }
 
+/// Builds the engine exactly as `run_game_with_args::<G>(args)` would (same options, same config, same scene), without
+/// running it. Tests and tools use it to step a game themselves: count allocations per frame, inspect a scene, dump
+/// state. `headless` picks the software renderer and fixed settings; pass the same flags you would pass the executable
+/// (`--autopilot`, `--seed 7`, ...).
+pub fn build_engine<G: Game>(args: &[String], headless: bool) -> Result<Engine, String> {
+    let mut cli = Cli::<Run<G::Options>>::new();
+    common_options::<G>(&mut cli);
+    G::add_options(&mut GameCli { cli: &mut cli });
+    let mut run = Run { common: CommonOptions::default(), game: G::Options::default() };
+    cli.parse(&mut run, args).map_err(|e| format!("{}: {e}", G::BINARY))?;
+    run.common.headless = headless;
+    new_engine::<G>(&run, headless)
+}
+
 /// Like [`run_game`] with explicit arguments (without the program name); returns the exit code.
 pub fn run_game_with_args<G: Game>(args: &[String]) -> i32 {
     let mut cli = Cli::<Run<G::Options>>::new();

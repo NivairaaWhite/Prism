@@ -20,10 +20,9 @@ mod data;
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::process::ExitCode;
 use std::rc::Rc;
 
-use prism::harness::{CommonOptions, Game, GameCli, run_game};
+use prism::harness::{CommonOptions, Game, GameCli};
 use prism::prelude::*;
 
 use data::{
@@ -1612,9 +1611,9 @@ impl Scene for GameOverScene {
 
 // ───────────────────────────── command line ─────────────────────────────
 
-struct Arena;
+pub struct Arena;
 
-struct ArenaOptions {
+pub struct ArenaOptions {
     map_rows: Vec<String>,
     difficulty: i64,
     skip_title: bool,
@@ -1716,8 +1715,4 @@ impl Game for Arena {
         }
         0
     }
-}
-
-fn main() -> ExitCode {
-    run_game::<Arena>()
 }
