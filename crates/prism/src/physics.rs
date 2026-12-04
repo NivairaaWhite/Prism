@@ -30,6 +30,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use crate::components::{BodyType, Collider, RigidBody, Shape, Transform, Velocity};
 use crate::ecs::{Entity, NULL_ENTITY, World};
 use crate::hash::StateHasher;
+use crate::jobs::JobSystem;
 use crate::types::{Rect, Vec2, clampf, maxf, minf, vec2};
 
 /// A new solid contact began this step.
@@ -369,6 +370,96 @@ impl Body {
     }
 }
 
+/// Bodies per broadphase work unit. A constant, never derived from the thread count, so the split (and with it the
+/// result) is the same on every machine.
+const BROADPHASE_CHUNK: usize = 256;
+
+/// Below this many bodies the candidate search is not worth waking threads for (the result is identical either way).
+const BROADPHASE_PARALLEL_MIN: usize = 1024;
+
+/// One run's output (and scratch) of the broadphase candidate search.
+#[derive(Debug, Default)]
+struct PairChunk {
+    cand: Vec<u32>,
+    solid: Vec<Pair>,
+    trigger: Vec<Pair>,
+}
+
+/// Read-only view of everything the candidate search needs.
+struct Broadphase<'a> {
+    bodies: &'a [Body],
+    grid: &'a CellGrid,
+    ranges: &'a [[i32; 4]],
+    large: &'a [u32],
+    is_large: &'a [u8],
+}
+
+impl Broadphase<'_> {
+    /// Pairs for the movable bodies `range`: for body `i`, its overlapping partners in ascending index order.
+    fn run(&self, range: std::ops::Range<usize>, out: &mut PairChunk) {
+        let PairChunk { cand, solid, trigger } = out;
+        solid.clear();
+        trigger.clear();
+        let n = self.bodies.len() as u32;
+        for i in range {
+            let bi = &self.bodies[i];
+            if !bi.movable {
+                continue; // static bodies never initiate pairs
+            }
+            let i = i as u32;
+            cand.clear();
+            let mut consider = |j: u32| {
+                if j == i || (self.bodies[j as usize].movable && j < i) {
+                    return; // itself, or a pair that is generated from j's side
+                }
+                cand.push(j);
+            };
+            if self.is_large[i as usize] != 0 {
+                for j in 0..n {
+                    consider(j);
+                }
+            } else {
+                let [x0, x1, y0, y1] = self.ranges[i as usize];
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        for &j in self.grid.cell(cell_key(x, y)) {
+                            consider(j);
+                        }
+                    }
+                }
+                for &j in self.large {
+                    consider(j);
+                }
+            }
+            // A body that spans several of our cells was listed once per cell: sort (deterministic order) and drop repeats.
+            cand.sort_unstable();
+            cand.dedup();
+
+            for &j in cand.iter() {
+                let bj = &self.bodies[j as usize];
+                if !bi.aabb.overlaps(&bj.aabb) {
+                    continue;
+                }
+                if (bi.col.layer & bj.col.mask) == 0 || (bj.col.layer & bi.col.mask) == 0 {
+                    continue;
+                }
+                let (ti, tj) = (bi.col.is_trigger, bj.col.is_trigger);
+                if ti && tj {
+                    continue;
+                }
+                if ti || tj {
+                    trigger.push(Pair { a: i, b: j });
+                    continue;
+                }
+                if bi.inv_mass == 0.0 && bj.inv_mass == 0.0 {
+                    continue; // nothing can move
+                }
+                solid.push(Pair { a: i, b: j });
+            }
+        }
+    }
+}
+
 /// The broadphase grid: a flat, reusable multimap from cell key to the bodies whose box touches that cell.
 ///
 /// Built in three steps per call (`begin`, `add` for every body/cell, `finish`) into a handful of `Vec`s that keep
@@ -539,10 +630,9 @@ pub struct Physics {
     /// Grid cell range `[x0, x1, y0, y1]` of every body's box, computed once per build and used by both passes.
     ranges: Vec<[i32; 4]>,
     large: Vec<u32>,
-    cand: Vec<u32>,
-    stamp: Vec<u32>,
     is_large: Vec<u8>,
-    epoch: u32,
+    chunks: Vec<PairChunk>,
+    jobs: JobSystem,
 
     contacts_prev: HashSet<PairKey, FastBuild>,
     log: ContactLog,
@@ -715,6 +805,18 @@ fn solve_pair(cfg: &PhysicsConfig, a: &mut Body, b: &mut Body, record_debug: boo
 impl Physics {
     pub fn new(config: PhysicsConfig) -> Self {
         Physics { config, ..Default::default() }
+    }
+
+    /// Threads for the broadphase candidate search; `1` (the default) runs everything inline, `0` picks from the
+    /// hardware. Only changes speed: the result is bit-identical at every thread count (the search is cut into fixed
+    /// runs of bodies whose output is merged in order). Small scenes are always searched inline.
+    pub fn set_thread_count(&mut self, threads: usize) {
+        self.jobs.set_thread_count(threads);
+    }
+
+    /// The thread count in effect (at least 1).
+    pub fn thread_count(&self) -> usize {
+        self.jobs.thread_count()
     }
 
     /// Advances the simulation by `dt` seconds and returns the events of the step in delivery
@@ -1042,20 +1144,8 @@ impl Physics {
     }
 
     fn build_pairs(&mut self) {
-        let Physics {
-            config,
-            bodies,
-            grid,
-            ranges,
-            large,
-            cand,
-            stamp,
-            is_large,
-            epoch,
-            solid_pairs,
-            trigger_pairs,
-            ..
-        } = self;
+        let Physics { config, bodies, grid, ranges, large, is_large, solid_pairs, trigger_pairs, jobs, chunks, .. } =
+            self;
         solid_pairs.clear();
         trigger_pairs.clear();
         let n = bodies.len();
@@ -1068,11 +1158,6 @@ impl Physics {
         large.clear();
         is_large.clear();
         is_large.resize(n, 0);
-        if stamp.len() != n {
-            stamp.clear();
-            stamp.resize(n, 0);
-            *epoch = 0;
-        }
 
         let inv_cs = 1.0 / config.cell_size;
         let to_cell = |v: f32| (clampf(v, -1e8, 1e8) * inv_cs).floor() as i32;
@@ -1094,68 +1179,27 @@ impl Physics {
         }
         grid.finish();
 
-        for (i, bi) in bodies.iter().enumerate() {
-            if !bi.movable {
-                continue; // static bodies never initiate pairs
+        // The candidate search is split into fixed runs of bodies. Each run writes its pairs to its own slot and the
+        // slots are concatenated in run order, which is exactly the order a single loop would have produced: the
+        // result does not depend on how many threads ran the runs.
+        let nchunks = n.div_ceil(BROADPHASE_CHUNK);
+        if chunks.len() < nchunks {
+            chunks.resize_with(nchunks, PairChunk::default);
+        }
+        let search = Broadphase { bodies, grid, ranges, large, is_large };
+        let work = |c: usize, piece: &mut [PairChunk]| {
+            search.run(c * BROADPHASE_CHUNK..((c + 1) * BROADPHASE_CHUNK).min(n), &mut piece[0]);
+        };
+        if n >= BROADPHASE_PARALLEL_MIN {
+            jobs.for_each_chunk_mut(&mut chunks[..nchunks], 1, work);
+        } else {
+            for (c, piece) in chunks[..nchunks].chunks_mut(1).enumerate() {
+                work(c, piece);
             }
-            let i = i as u32;
-            cand.clear();
-            *epoch = epoch.wrapping_add(1);
-            if *epoch == 0 {
-                stamp.fill(0);
-                *epoch = 1;
-            }
-            let ep = *epoch;
-            let mut consider = |j: u32| {
-                if j == i || stamp[j as usize] == ep {
-                    return;
-                }
-                stamp[j as usize] = ep;
-                if bodies[j as usize].movable && j < i {
-                    return; // that pair is generated from j's side
-                }
-                cand.push(j);
-            };
-            if is_large[i as usize] != 0 {
-                for j in 0..n as u32 {
-                    consider(j);
-                }
-            } else {
-                let [x0, x1, y0, y1] = ranges[i as usize];
-                for y in y0..=y1 {
-                    for x in x0..=x1 {
-                        for &j in grid.cell(cell_key(x, y)) {
-                            consider(j);
-                        }
-                    }
-                }
-                for &j in large.iter() {
-                    consider(j);
-                }
-            }
-            cand.sort_unstable(); // deterministic order
-
-            for &j in cand.iter() {
-                let bj = &bodies[j as usize];
-                if !bi.aabb.overlaps(&bj.aabb) {
-                    continue;
-                }
-                if (bi.col.layer & bj.col.mask) == 0 || (bj.col.layer & bi.col.mask) == 0 {
-                    continue;
-                }
-                let (ti, tj) = (bi.col.is_trigger, bj.col.is_trigger);
-                if ti && tj {
-                    continue;
-                }
-                if ti || tj {
-                    trigger_pairs.push(Pair { a: i, b: j });
-                    continue;
-                }
-                if bi.inv_mass == 0.0 && bj.inv_mass == 0.0 {
-                    continue; // nothing can move
-                }
-                solid_pairs.push(Pair { a: i, b: j });
-            }
+        }
+        for out in &chunks[..nchunks] {
+            solid_pairs.extend_from_slice(&out.solid);
+            trigger_pairs.extend_from_slice(&out.trigger);
         }
     }
 
@@ -1732,7 +1776,7 @@ mod tests {
                 p.bodies.capacity(),
                 p.solid_pairs.capacity(),
                 p.trigger_pairs.capacity(),
-                p.cand.capacity(),
+                p.chunks.iter().map(|c| c.cand.capacity() + c.solid.capacity() + c.trigger.capacity()).sum::<usize>(),
                 p.grid.footprint(),
                 p.ranges.capacity(),
                 p.exits.capacity(),

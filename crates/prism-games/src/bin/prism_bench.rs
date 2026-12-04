@@ -114,8 +114,9 @@ fn ecs_churn_ops(live: usize, ops: usize) -> f64 {
 
 // ───────────────────────────── physics ─────────────────────────────
 
-fn physics_pile(boxes: usize, steps: usize) -> f64 {
+fn physics_pile(boxes: usize, steps: usize, threads: usize) -> f64 {
     let mut e = headless(320, 180);
+    e.physics.set_thread_count(threads);
     e.physics.config.gravity = vec2(0.0, 980.0);
     let w = 2400.0;
     e.spawn_static_rect(vec2(w / 2.0, 1200.0), vec2(w, 40.0), Color::WHITE, 0);
@@ -319,10 +320,14 @@ fn main() -> ExitCode {
         bench.run("ecs_create_destroy_pair", "ns/pair", || ecs_churn_ops(100_000, 1_000_000));
     }
     if want("physics_pile_1000") {
-        bench.run("physics_pile_1000", "ms/step", || physics_pile(1000, 60));
+        bench.run("physics_pile_1000", "ms/step", || physics_pile(1000, 60, 1));
     }
     if want("physics_pile_3000") {
-        bench.run("physics_pile_3000", "ms/step", || physics_pile(3000, 40));
+        bench.run("physics_pile_3000", "ms/step", || physics_pile(3000, 40, 1));
+    }
+    if want("physics_pile_3000_2t") {
+        // the same pile with the broadphase search on 2 threads (identical result, see tests/physics_threads.rs)
+        bench.run("physics_pile_3000_2t", "ms/step", || physics_pile(3000, 40, 2));
     }
     if want("render_sprites_640x360") {
         bench.run("render_sprites_5k_640x360", "ms/frame", || render_sprites(640, 360, 5000, true));
