@@ -24,7 +24,7 @@ behind a feature flag is the natural way to add one, and `Renderer` is already t
 `Engine` builds one `Vec<SpriteInstance>` per frame (world + tilemaps, in z order) and submits it with a single
 `Renderer::draw_sprites` call.
 
-```rust
+```rust,ignore
 pub struct SpriteInstance {
     pub dst: Rect,          // exact destination corners (neighbouring tiles share edges: no seams)
     pub rotation: f32,      // radians about the centre, clockwise on screen

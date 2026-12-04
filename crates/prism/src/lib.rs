@@ -65,3 +65,17 @@ pub mod prelude {
     pub use crate::tilemap::{TileDef, Tilemap};
     pub use crate::types::*;
 }
+
+// The code blocks in these documents are compiled by `cargo test` (rustdoc), so they cannot rot. Blocks that are
+// not complete programs are marked `ignore`; programs that open a window are marked `no_run`.
+#[cfg(doctest)]
+mod documented_examples {
+    #[doc = include_str!("../../../AGENTS.md")]
+    pub struct AgentsMd;
+    #[doc = include_str!("../../../README.md")]
+    pub struct Readme;
+    #[doc = include_str!("../../../docs/DETERMINISM.md")]
+    pub struct Determinism;
+    #[doc = include_str!("../../../docs/RENDERING.md")]
+    pub struct Rendering;
+}
