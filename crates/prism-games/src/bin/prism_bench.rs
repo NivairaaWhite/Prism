@@ -142,6 +142,30 @@ fn physics_pile(boxes: usize, steps: usize, threads: usize) -> f64 {
     ms_since(t0) / steps as f64 // ms per physics step
 }
 
+/// A wide, sparse pile of boxes that has come to rest (sleeping on or off), then the cost of one more step.
+fn physics_settled(sleeping: bool) -> f64 {
+    let mut e = headless(320, 180);
+    e.physics.config.sleeping = sleeping;
+    let w = 5000.0;
+    e.spawn_static_rect(vec2(w / 2.0, 1200.0), vec2(w, 40.0), Color::WHITE, 0);
+    e.spawn_static_rect(vec2(-20.0, 600.0), vec2(40.0, 1400.0), Color::WHITE, 0);
+    e.spawn_static_rect(vec2(w + 20.0, 600.0), vec2(40.0, 1400.0), Color::WHITE, 0);
+    let mut rng = Rng::new(5);
+    for i in 0..1200 {
+        let x = rng.range(40.0, w - 40.0);
+        e.spawn_dynamic_rect(vec2(x, 1100.0 - (i / 40) as f32 * 18.0), vec2(14.0, 14.0), Color::WHITE, 1.0);
+    }
+    for _ in 0..600 {
+        e.physics.step(&mut e.world, 1.0 / 60.0); // settle (not timed)
+    }
+    let steps = 60;
+    let t0 = Instant::now();
+    for _ in 0..steps {
+        black_box(e.physics.step(&mut e.world, 1.0 / 60.0));
+    }
+    ms_since(t0) / steps as f64
+}
+
 // ───────────────────────────── rendering ─────────────────────────────
 
 fn checker(s: i32) -> Image {
@@ -324,6 +348,10 @@ fn main() -> ExitCode {
     }
     if want("physics_pile_3000") {
         bench.run("physics_pile_3000", "ms/step", || physics_pile(3000, 40, 1));
+    }
+    if want("physics_settled_1200") {
+        bench.run("physics_settled_1200", "ms/step", || physics_settled(false));
+        bench.run("physics_settled_1200_sleeping", "ms/step", || physics_settled(true));
     }
     if want("physics_pile_3000_2t") {
         // the same pile with the broadphase search on 2 threads (identical result, see tests/physics_threads.rs)
