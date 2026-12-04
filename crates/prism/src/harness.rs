@@ -18,8 +18,12 @@
 //! ```
 //!
 //! Common flags every game gets: `--headless --autopilot --frames N --shot F PATH --press F KEY
-//! --size WxH --seed N --colliders --stats --verify-determinism --expect-state-hash HEX
-//! --state-trace PATH --help`.
+//! --input FILE --size WxH --seed N --colliders --stats --verify-determinism --expect-state-hash HEX
+//! --state-trace PATH --report PATH --dump-state PATH --dump-at FRAME --help`.
+//!
+//! For tools and AI agents: `--report PATH` writes the whole outcome of a headless run as JSON (status, exit code,
+//! hashes, which screenshots were taken, every problem found), `--input FILE` replays a script of key events
+//! ([`crate::script`]) and `--dump-state PATH` writes a readable JSON snapshot of the world ([`crate::dump`]).
 //!
 //! Two fingerprints are printed for every headless run: the *frame hash* (pixels of the last frame)
 //! and the *state hash* ([`Engine::state_hash`]: the whole simulation). The state hash is the one
@@ -33,9 +37,13 @@ use std::io::{BufWriter, Write};
 use std::ops::RangeInclusive;
 use std::process::ExitCode;
 
+use crate::diag::{ParseError, did_you_mean};
+use crate::dump::DumpRegistry;
 use crate::engine::{Engine, EngineConfig, Scene, ScriptedKey};
 use crate::input::Key;
+use crate::json::JsonWriter;
 use crate::renderer::Backend;
+use crate::script;
 use crate::stats::FrameStats;
 
 /// Writes a line to stdout, ignoring a closed pipe (`prism_demo ... | head` must not panic).
@@ -65,6 +73,13 @@ pub fn parse_int(s: &str, lo: i64, hi: i64) -> Result<i64, String> {
         }
     };
     if (lo..=hi).contains(&v) { Ok(v) } else { Err(format!("'{s}' is out of range ({lo}..{hi})")) }
+}
+
+/// A 64-bit hash in hex, with or without a `0x` prefix.
+pub fn parse_hex(text: &str) -> Result<u64, String> {
+    let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    u64::from_str_radix(digits, 16)
+        .map_err(|_| format!("'{text}' is not a hex number (1 to 16 digits 0-9 a-f, as printed in `state hash ...`)"))
 }
 
 /// `"a"`, `"P"`, `"space"`, `"Enter"`, `"left"`, `"f1"`... (case-insensitive); `Key::Unknown` if not a key.
@@ -152,7 +167,11 @@ impl<O: 'static> Cli<O> {
         let mut i = 0;
         while i < args.len() {
             let Some(opt) = self.opts.iter().find(|o| o.name == args[i]) else {
-                return Err(format!("unknown option '{}'", args[i]));
+                let hint = match did_you_mean(&args[i], self.opts.iter().map(|o| o.name.as_str())) {
+                    Some(s) => format!(" (did you mean '{s}'?)"),
+                    None => String::new(),
+                };
+                return Err(format!("unknown option '{}'{hint}; --help lists every option", args[i]));
             };
             let n = opt.nargs;
             if n > 0 && i + n >= args.len() {
@@ -207,6 +226,16 @@ pub struct CommonOptions {
     pub expect_state_hash: Option<String>,
     /// Path; `None` = off.
     pub state_trace: Option<String>,
+    /// Path of the JSON run report; `None` = off.
+    pub report: Option<String>,
+    /// Path of the `--input` script (parsed into `input_script` before the run); `None` = off.
+    pub input_file: Option<String>,
+    /// Events from the `--input` script.
+    pub input_script: Vec<ScriptedKey>,
+    /// Path of the JSON world dump; `None` = off.
+    pub dump_state: Option<String>,
+    /// Frame after whose step the world is dumped; `None` = after the last frame.
+    pub dump_at: Option<i32>,
     /// `0`: the game's default.
     pub frames: i32,
     pub width: i32,
@@ -232,6 +261,11 @@ impl Default for CommonOptions {
             frame_report: false,
             expect_state_hash: None,
             state_trace: None,
+            report: None,
+            input_file: None,
+            input_script: Vec::new(),
+            dump_state: None,
+            dump_at: None,
             frames: 0,
             width: 1280,
             height: 720,
@@ -309,6 +343,8 @@ pub trait Game: 'static {
     fn configure(_cfg: &mut EngineConfig, _common: &CommonOptions, _opts: &Self::Options) {}
     /// Builds the first scene; called once per run. An `Err` is a fatal error (exit 1).
     fn make_scene(common: &CommonOptions, opts: &Self::Options) -> Result<Box<dyn Scene>, String>;
+    /// Adds the game's own component types to the `--dump-state` snapshot (the engine's are already there).
+    fn register_dump(_dump: &mut DumpRegistry) {}
     /// Text for the result line (optional). The scene is reachable with `engine.scene::<T>()`.
     fn summary(_engine: &Engine, _opts: &Self::Options) -> String {
         String::new()
@@ -326,7 +362,10 @@ struct RunResult {
     state_hash: u64,
     summary: String,
     check: i32,
-    unreached_shots: usize,
+    /// For every `--shot`, in command-line order: did the run reach its frame?
+    shots_reached: Vec<bool>,
+    /// `--dump-state` given: was the file written (`false`: its frame was beyond `--frames`)?
+    dump_written: Option<bool>,
     frame_times: FrameStats,
 }
 
@@ -350,9 +389,22 @@ fn make_config<G: Game>(run: &Run<G::Options>, headless: bool) -> EngineConfig {
 fn new_engine<G: Game>(run: &Run<G::Options>, headless: bool) -> Result<Engine, String> {
     let mut engine = Engine::new(make_config::<G>(run, headless)).map_err(|e| e.to_string())?;
     engine.set_scene(G::make_scene(&run.common, &run.game)?);
+    G::register_dump(&mut engine.dump);
     engine.debug_colliders = run.common.debug_colliders;
     engine.debug_overlay = run.common.debug_overlay;
     Ok(engine)
+}
+
+/// Frame whose step the `--dump-state` snapshot follows (the last frame unless `--dump-at` says otherwise).
+fn dump_frame(o: &CommonOptions, frames: i32) -> i32 {
+    o.dump_at.unwrap_or(frames - 1)
+}
+
+/// The scripted input of a run: every `--press` as a tap, then the `--input` file's events.
+fn input_events(o: &CommonOptions) -> Vec<ScriptedKey> {
+    let mut events: Vec<ScriptedKey> = o.presses.iter().flat_map(|&(f, key)| script::tap(f as u64, key)).collect();
+    events.extend_from_slice(&o.input_script);
+    events
 }
 
 /// One complete deterministic headless run in a fresh engine: exactly one fixed step per frame.
@@ -360,17 +412,9 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
     let o = &run.common;
     let mut engine = new_engine::<G>(run, true)?;
 
-    if !o.presses.is_empty() {
-        // a tap: down, then up three frames later
-        let script = o
-            .presses
-            .iter()
-            .flat_map(|&(f, key)| {
-                let f = f as u64;
-                [ScriptedKey { frame: f, key, down: true }, ScriptedKey { frame: f + 3, key, down: false }]
-            })
-            .collect();
-        engine.set_input_script(script);
+    let events = input_events(o);
+    if !events.is_empty() {
+        engine.set_input_script(events);
     }
 
     let mut trace = None;
@@ -380,6 +424,8 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
             Err(e) => eprintln!("[{}] cannot write {path}: {e}", G::TAG),
         }
     }
+    let dump_path = if with_shots { o.dump_state.as_deref() } else { None };
+    let mut dump_written = dump_path.map(|_| false);
     let mut fired = vec![false; o.shots.len()];
     for f in 0..frames {
         if with_shots {
@@ -394,6 +440,13 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
         if let Some(t) = trace.as_mut() {
             let _ = writeln!(t, "{f} {:016x}", engine.state_hash());
         }
+        if let Some(path) = dump_path
+            && f == dump_frame(o, frames)
+        {
+            std::fs::write(path, engine.dump_state())
+                .map_err(|e| format!("cannot write the --dump-state file {path}: {e}"))?;
+            dump_written = Some(true);
+        }
     }
     if let Some(mut t) = trace {
         let _ = t.flush();
@@ -403,7 +456,8 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
         state_hash: engine.state_hash(),
         summary: G::summary(&engine, &run.game),
         check: G::check(&engine, &run.game),
-        unreached_shots: if with_shots { fired.iter().filter(|&&b| !b).count() } else { 0 },
+        shots_reached: if with_shots { fired } else { Vec::new() },
+        dump_written,
         frame_times: engine.frame_stats().clone(),
     })
 }
@@ -437,11 +491,21 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
             let f = parse_int(&a[0], 0, 100_000_000)?;
             let key = key_from_name(&a[1]);
             if key == Key::Unknown {
-                return Err(format!("'{}' is not a key name (try a letter, space, enter, left, f1, ...)", a[1]));
+                let hint = match did_you_mean(&a[1], script::KEY_NAMES.iter().copied()) {
+                    Some(s) => format!("did you mean '{s}'? "),
+                    None => String::new(),
+                };
+                return Err(format!("'{}' is not a key name ({hint}try a letter, space, enter, left, f1, ...)", a[1]));
             }
             r.common.presses.push((f as i32, key));
             Ok(())
         },
+    );
+    cli.text(
+        "--input",
+        "FILE",
+        "headless: replay key events from FILE, one `FRAME KEY down|up|tap` per line (see docs/AGENTS.md)",
+        |r, v| r.common.input_file = Some(v),
     );
     cli.custom("--size", 1, "WxH", "logical resolution (default 1280x720)", |r, a| {
         let (w, h) = a[0].split_once('x').ok_or_else(|| "expected WxH, e.g. 1280x720".to_owned())?;
@@ -460,12 +524,15 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
     cli.flag("--verify-determinism", "run twice from scratch and fail (exit 3) unless both final frames match", |r| {
         r.common.verify_determinism = true;
     });
-    cli.text(
+    cli.custom(
         "--expect-state-hash",
+        1,
         "HEX",
         "fail (exit 4) unless the final simulation state hash equals HEX",
-        |r, v| {
-            r.common.expect_state_hash = Some(v);
+        |r, a| {
+            parse_hex(&a[0])?;
+            r.common.expect_state_hash = Some(a[0].clone());
+            Ok(())
         },
     );
     cli.text(
@@ -474,6 +541,28 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
         "write the state hash after every frame to PATH (for diffing runs/machines)",
         |r, v| {
             r.common.state_trace = Some(v);
+        },
+    );
+    cli.text(
+        "--report",
+        "PATH",
+        "write the outcome of the run (status, exit code, hashes, problems) to PATH as JSON",
+        |r, v| r.common.report = Some(v),
+    );
+    cli.text(
+        "--dump-state",
+        "PATH",
+        "headless: write a JSON snapshot of every entity and component to PATH (after the last frame, or --dump-at)",
+        |r, v| r.common.dump_state = Some(v),
+    );
+    cli.custom(
+        "--dump-at",
+        1,
+        "FRAME",
+        "with --dump-state: dump after this frame's step instead of the last",
+        |r, a| {
+            r.common.dump_at = Some(parse_int(&a[0], 0, 100_000_000)? as i32);
+            Ok(())
         },
     );
     cli.flag("--help", "show this message", |r| r.common.help = true);
@@ -499,6 +588,139 @@ pub fn build_engine<G: Game>(args: &[String], headless: bool) -> Result<Engine, 
     new_engine::<G>(&run, headless)
 }
 
+/// What the `--report` file says about a run.
+struct Report<'a> {
+    code: i32,
+    /// `None` for a windowed run that has no fixed frame count.
+    frames: Option<i32>,
+    result: Option<&'a RunResult>,
+    deterministic: Option<bool>,
+    golden_match: Option<bool>,
+    problems: &'a [String],
+}
+
+/// Writes `--report` (best effort in error paths: the caller decides what a failure to write means).
+fn write_report<G: Game>(run: &Run<G::Options>, report: &Report<'_>) -> Result<(), String> {
+    let o = &run.common;
+    let Some(path) = &o.report else { return Ok(()) };
+    let mut w = JsonWriter::new();
+    w.begin_object();
+    w.field_u64("format", 1);
+    w.field_str("game", G::BINARY);
+    w.field_str("engine_version", env!("CARGO_PKG_VERSION"));
+    w.field_str(
+        "status",
+        match report.code {
+            0 => "pass",
+            1 | 64 => "error",
+            _ => "fail",
+        },
+    );
+    w.field_i64("exit_code", i64::from(report.code));
+    w.field_str("mode", if o.headless { "headless" } else { "windowed" });
+    match report.frames {
+        Some(f) => w.field_i64("frames", i64::from(f)),
+        None => w.key("frames").null(),
+    };
+    w.field_u64("seed", o.seed);
+    w.key("size").begin_array().i64(i64::from(o.width)).i64(i64::from(o.height)).end_array();
+    w.field_bool("autopilot", o.autopilot);
+    match report.result {
+        Some(r) => {
+            w.field_hex("frame_hash", r.hash);
+            w.field_hex("state_hash", r.state_hash);
+            w.field_str("summary", &r.summary);
+            w.field_i64("game_check", i64::from(r.check));
+        }
+        None => {
+            w.key("frame_hash").null();
+            w.key("state_hash").null();
+            w.key("summary").null();
+            w.key("game_check").null();
+        }
+    }
+    match report.deterministic {
+        Some(b) => w.field_bool("deterministic", b),
+        None => w.key("deterministic").null(),
+    };
+    match &o.expect_state_hash {
+        Some(h) => w.field_str("expected_state_hash", h),
+        None => w.key("expected_state_hash").null(),
+    };
+    match report.golden_match {
+        Some(b) => w.field_bool("state_hash_matches", b),
+        None => w.key("state_hash_matches").null(),
+    };
+    w.key("input").begin_object();
+    w.field_u64("presses", o.presses.len() as u64);
+    match &o.input_file {
+        Some(f) => w.field_str("script_file", f),
+        None => w.key("script_file").null(),
+    };
+    w.field_u64("script_events", o.input_script.len() as u64);
+    w.end_object();
+    w.key("shots").begin_array();
+    for (i, (frame, shot_path)) in o.shots.iter().enumerate() {
+        let reached = report.result.and_then(|r| r.shots_reached.get(i).copied());
+        w.begin_object().field_i64("frame", i64::from(*frame)).field_str("path", shot_path);
+        match reached {
+            Some(b) => w.field_bool("reached", b),
+            None => w.key("reached").null(),
+        };
+        w.end_object();
+    }
+    w.end_array();
+    match (&o.dump_state, report.frames) {
+        (Some(dump_path), frames) => {
+            w.key("dump").begin_object().field_str("path", dump_path);
+            match frames.map(|f| dump_frame(o, f)) {
+                Some(f) => w.field_i64("frame", i64::from(f)),
+                None => w.key("frame").null(),
+            };
+            match report.result.and_then(|r| r.dump_written) {
+                Some(b) => w.field_bool("written", b),
+                None => w.key("written").null(),
+            };
+            w.end_object();
+        }
+        (None, _) => {
+            w.key("dump").null();
+        }
+    }
+    if o.frame_report
+        && let Some(r) = report.result
+    {
+        let t = &r.frame_times;
+        w.key("timing").begin_object();
+        w.field_u64("frames", t.count()).field_f64("mean_ms", t.mean_ms());
+        w.field_f64("p50_ms", t.percentile_ms(50.0)).field_f64("p99_ms", t.percentile_ms(99.0));
+        w.field_f64("max_ms", t.max_ms()).field_f64("spread", t.spread());
+        w.end_object();
+    }
+    w.key("problems").begin_array();
+    for p in report.problems {
+        w.string(p);
+    }
+    w.end_array();
+    w.end_object();
+    std::fs::write(path, w.finish()).map_err(|e| format!("cannot write the --report file {path}: {e}"))
+}
+
+/// A report for a run that never started (bad command line, unreadable script, fatal error).
+fn write_failure_report<G: Game>(run: &Run<G::Options>, code: i32, problem: &str) {
+    let report = Report {
+        code,
+        frames: None,
+        result: None,
+        deterministic: None,
+        golden_match: None,
+        problems: &[problem.to_owned()],
+    };
+    if let Err(e) = write_report::<G>(run, &report) {
+        eprintln!("{}: {e}", G::BINARY);
+    }
+}
+
 /// Like [`run_game`] with explicit arguments (without the program name); returns the exit code.
 pub fn run_game_with_args<G: Game>(args: &[String]) -> i32 {
     let mut cli = Cli::<Run<G::Options>>::new();
@@ -508,17 +730,49 @@ pub fn run_game_with_args<G: Game>(args: &[String]) -> i32 {
     let mut run = Run { common: CommonOptions::default(), game: G::Options::default() };
     if let Err(e) = cli.parse(&mut run, args) {
         eprint!("{}: {e}\n\n{}", G::BINARY, cli.usage(G::BINARY));
+        write_failure_report::<G>(&run, 64, &format!("{}: {e}", G::BINARY));
         return 64;
     }
     if run.common.help {
         let _ = write!(std::io::stdout(), "{}", cli.usage(G::BINARY));
         return 0;
     }
+    if run.common.dump_at.is_some() && run.common.dump_state.is_none() {
+        let e = ParseError::whole(
+            "--dump-at",
+            "has no effect without --dump-state",
+            "add --dump-state PATH, or remove --dump-at",
+        );
+        eprintln!("{}: {e}", G::BINARY);
+        write_failure_report::<G>(&run, 64, &e.to_string());
+        return 64;
+    }
+    if let Some(path) = run.common.input_file.clone() {
+        match script::load(&path) {
+            Ok(events) => run.common.input_script = events,
+            Err(e) => {
+                eprintln!("{}: {e}", G::BINARY);
+                write_failure_report::<G>(&run, 64, &e.to_string());
+                return 64;
+            }
+        }
+    }
 
     if !run.common.headless && !cfg!(feature = "window") {
         say!("[{}] this build has no window backend; running the headless autopilot instead", G::TAG);
         run.common.headless = true;
         run.common.autopilot = true;
+    }
+    if !run.common.headless
+        && (!run.common.presses.is_empty()
+            || run.common.input_file.is_some()
+            || run.common.dump_state.is_some()
+            || !run.common.shots.is_empty())
+    {
+        eprintln!(
+            "[{}] warning: --press, --input, --shot and --dump-state only apply with --headless; this windowed run ignores them",
+            G::TAG
+        );
     }
     match execute::<G>(&run) {
         Ok(code) => code,
@@ -527,6 +781,7 @@ pub fn run_game_with_args<G: Game>(args: &[String]) -> i32 {
             if !run.common.headless {
                 eprintln!("(no usable display? try --headless)");
             }
+            write_failure_report::<G>(&run, 1, &e);
             1
         }
     }
@@ -544,6 +799,15 @@ fn execute<G: Game>(run: &Run<G::Options>) -> Result<i32, String> {
         if o.frame_report {
             say!("[{}] frame times: {}", G::TAG, engine.frame_stats().summary());
         }
+        let report = Report {
+            code: 0,
+            frames: (o.frames > 0).then_some(o.frames),
+            result: None,
+            deterministic: None,
+            golden_match: None,
+            problems: &[],
+        };
+        write_report::<G>(run, &report)?;
         return Ok(0);
     }
 
@@ -555,41 +819,76 @@ fn execute<G: Game>(run: &Run<G::Options>) -> Result<i32, String> {
     if o.frame_report {
         say!("[{tag}] frame times: {}", r.frame_times.summary());
     }
-    if r.unreached_shots > 0 {
-        eprintln!(
-            "[{tag}] warning: {} --shot frame(s) were beyond --frames {frames} and never fired",
-            r.unreached_shots
-        );
+    let mut problems: Vec<String> = Vec::new();
+    let unreached = r.shots_reached.iter().filter(|&&b| !b).count();
+    if unreached > 0 {
+        let m = format!("{unreached} --shot frame(s) were beyond --frames {frames} and never fired");
+        eprintln!("[{tag}] warning: {m}");
+        problems.push(m);
+    }
+    if r.dump_written == Some(false) {
+        let m = format!("--dump-at {} is beyond --frames {frames}; no state was dumped", dump_frame(o, frames));
+        eprintln!("[{tag}] warning: {m}");
+        problems.push(m);
     }
 
+    // Every check runs so the report lists every problem; the exit code is the first failure in this order.
+    let mut code = 0;
+    let mut deterministic = None;
+    let mut golden_match = None;
     if o.verify_determinism {
         let again = run_headless::<G>(run, frames, false)?;
         if again.hash != r.hash || again.state_hash != r.state_hash {
-            eprintln!(
-                "[{tag}] NOT DETERMINISTIC: frame hash {:016x} vs {:016x}, state hash {:016x} vs {:016x} on an identical rerun",
+            let m = format!(
+                "NOT DETERMINISTIC: frame hash {:016x} vs {:016x}, state hash {:016x} vs {:016x} on an identical rerun",
                 r.hash, again.hash, r.state_hash, again.state_hash
             );
-            return Ok(3);
+            eprintln!("[{tag}] {m}");
+            problems.push(m);
+            deterministic = Some(false);
+            code = 3;
+        } else {
+            say!("[{tag}] deterministic: two identical runs produced the same final frame and state");
+            deterministic = Some(true);
         }
-        say!("[{tag}] deterministic: two identical runs produced the same final frame and state");
     }
     if let Some(text) = &o.expect_state_hash {
-        let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
-        let Ok(want) = u64::from_str_radix(digits, 16) else {
-            eprintln!("[{tag}] --expect-state-hash: '{text}' is not a hex number");
-            return Ok(64);
-        };
-        if want != r.state_hash {
-            eprintln!("[{tag}] STATE HASH MISMATCH: expected {want:016x}, got {:016x}", r.state_hash);
-            return Ok(4);
+        match parse_hex(text) {
+            Err(e) => {
+                let m = format!("--expect-state-hash: {e}");
+                eprintln!("[{tag}] {m}");
+                problems.push(m);
+                if code == 0 {
+                    code = 64;
+                }
+            }
+            Ok(want) if want != r.state_hash => {
+                let m = format!("STATE HASH MISMATCH: expected {want:016x}, got {:016x}", r.state_hash);
+                eprintln!("[{tag}] {m}");
+                problems.push(m);
+                golden_match = Some(false);
+                if code == 0 {
+                    code = 4;
+                }
+            }
+            Ok(_) => {
+                say!("[{tag}] state hash matches the golden value");
+                golden_match = Some(true);
+            }
         }
-        say!("[{tag}] state hash matches the golden value");
     }
     if r.check != 0 {
-        eprintln!("[{tag}] FAILED (check returned {})", r.check);
-        return Ok(2);
+        let m = format!("FAILED (check returned {})", r.check);
+        eprintln!("[{tag}] {m}");
+        problems.push(m);
+        if code == 0 {
+            code = 2;
+        }
     }
-    Ok(0)
+    let report =
+        Report { code, frames: Some(frames), result: Some(&r), deterministic, golden_match, problems: &problems };
+    write_report::<G>(run, &report)?;
+    Ok(code)
 }
 
 #[cfg(test)]

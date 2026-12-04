@@ -10,6 +10,8 @@ pub mod animation;
 pub mod atlas;
 pub mod camera;
 pub mod components;
+pub mod diag;
+pub mod dump;
 /// The only module with `unsafe`: the multi-pool query machinery (see the safety notes there).
 #[allow(unsafe_code)]
 pub mod ecs;
@@ -21,11 +23,13 @@ pub mod hash;
 pub mod image;
 pub mod input;
 pub mod jobs;
+pub mod json;
 pub mod pacing;
 pub mod particles;
 pub mod physics;
 pub mod quality;
 pub mod renderer;
+pub mod script;
 /// SIMD-accelerated pixel kernels for the software rasteriser. All `unsafe` is
 /// confined to the platform-specific intrinsic calls; the public dispatch functions
 /// are safe wrappers that always produce the same bits as the scalar fallback.
@@ -44,12 +48,14 @@ pub mod prelude {
     pub use crate::atlas::{Atlas, AtlasBuilder, AtlasOptions};
     pub use crate::camera::Camera2D;
     pub use crate::components::*;
+    pub use crate::dump::{Dump, DumpRegistry};
     pub use crate::ecs::{Entity, NULL_ENTITY, World};
     pub use crate::engine::{Engine, EngineConfig, EngineError, Scene, ScriptedKey};
     pub use crate::fmath as fm;
     pub use crate::hash::StateHasher;
     pub use crate::image::{Image, rgba};
     pub use crate::input::{Input, Key, MouseButton};
+    pub use crate::json::JsonWriter;
     pub use crate::particles::{ParticleBurst, ParticleSystem};
     pub use crate::physics::{
         CollisionEvent, ContactPoint, Physics, PhysicsConfig, PhysicsEvent, PhysicsFault, RayFilter, RayHit,

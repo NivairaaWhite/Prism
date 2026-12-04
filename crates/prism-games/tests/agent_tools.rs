@@ -1,0 +1,328 @@
+//! The flags that make a run machine-readable (`--report`, `--input`, `--dump-state`) and the error messages that
+//! tell a person or an AI agent how to fix a command: tested end to end against the real game binaries.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use prism::json::validate;
+
+fn demo(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_prism_demo")).args(args).output().expect("cannot start prism_demo")
+}
+
+fn arena(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_prism_arena")).args(args).output().expect("cannot start prism_arena")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("prism_agent_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+/// The 16 hex digits after `state hash ` in the result line.
+fn state_hash(out: &Output) -> String {
+    let stdout = text(&out.stdout);
+    let at = stdout.find("state hash ").unwrap_or_else(|| panic!("no result line:\n{stdout}")) + "state hash ".len();
+    stdout[at..at + 16].to_owned()
+}
+
+const BASE: [&str; 5] = ["--headless", "--size", "160x90", "--frames", "300"];
+
+#[test]
+fn an_input_script_of_taps_is_the_same_run_as_press() {
+    let dir = scratch("input");
+    let script = dir.join("run.txt");
+    std::fs::write(&script, "# two nudges to the right\n130 right tap\n\n140 right tap   # again\n").unwrap();
+
+    let mut by_press = BASE.to_vec();
+    by_press.extend(["--press", "130", "right", "--press", "140", "right"]);
+    let mut by_file = BASE.to_vec();
+    by_file.extend(["--input", s(&script)]);
+    let (a, b, none) = (demo(&by_press), demo(&by_file), demo(&BASE));
+    assert!(a.status.success() && b.status.success() && none.status.success(), "{}", text(&b.stderr));
+    assert_eq!(state_hash(&a), state_hash(&b), "--input taps must reproduce --press, hash for hash");
+    assert_ne!(state_hash(&a), state_hash(&none), "the taps must change the run, or this test proves nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn held_keys_in_a_script_move_the_player() {
+    let dir = scratch("held");
+    let script = dir.join("run.txt");
+    std::fs::write(&script, "130 right down\n170 right up\n").unwrap();
+    let mut held = BASE.to_vec();
+    held.extend(["--input", s(&script)]);
+    let (a, none) = (demo(&held), demo(&BASE));
+    assert!(a.status.success(), "{}", text(&a.stderr));
+    assert_ne!(state_hash(&a), state_hash(&none));
+    assert_eq!(state_hash(&a), state_hash(&demo(&held)), "scripted runs are deterministic");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bad_script_is_a_usage_error_with_line_column_and_fix() {
+    let dir = scratch("badinput");
+    let script = dir.join("run.txt");
+    std::fs::write(&script, "10 space tap\n20 spcae tap\n").unwrap();
+    let report = dir.join("report.json");
+    let out = demo(&["--headless", "--input", s(&script), "--report", s(&report)]);
+    assert_eq!(out.status.code(), Some(64));
+    let err = text(&out.stderr);
+    assert!(err.contains("run.txt:2:4: 'spcae' is not a key name"), "{err}");
+    assert!(err.contains("fix: did you mean 'space'?"), "{err}");
+    let json = std::fs::read_to_string(&report).expect("a failed command still leaves a report");
+    assert_eq!(validate(&json), Ok(()), "{json}");
+    assert!(json.contains("\"status\": \"error\"") && json.contains("\"exit_code\": 64"), "{json}");
+    assert!(json.contains("run.txt:2:4"), "{json}");
+
+    let missing = demo(&["--headless", "--input", "/definitely/not/here.txt"]);
+    assert_eq!(missing.status.code(), Some(64));
+    assert!(text(&missing.stderr).contains("cannot read the input script"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_report_describes_a_passing_run_and_is_reproducible() {
+    let dir = scratch("report");
+    let (r1, r2) = (dir.join("a.json"), dir.join("b.json"));
+    let shot = dir.join("shot.png");
+    let run = |report: &Path| {
+        demo(&[
+            "--headless",
+            "--autopilot",
+            "--size",
+            "160x90",
+            "--frames",
+            "90",
+            "--seed",
+            "7",
+            "--verify-determinism",
+            "--shot",
+            "50",
+            s(&shot),
+            "--report",
+            s(report),
+        ])
+    };
+    let out = run(&r1);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(run(&r2).status.success());
+    let (a, b) = (std::fs::read_to_string(&r1).unwrap(), std::fs::read_to_string(&r2).unwrap());
+    assert_eq!(a, b, "no wall-clock data in a report unless --frame-report asks for it");
+    assert_eq!(validate(&a), Ok(()), "{a}");
+    for needle in [
+        "\"format\": 1",
+        "\"game\": \"prism_demo\"",
+        "\"status\": \"pass\"",
+        "\"exit_code\": 0",
+        "\"mode\": \"headless\"",
+        "\"frames\": 90",
+        "\"seed\": 7",
+        "\"autopilot\": true",
+        "\"deterministic\": true",
+        "\"reached\": true",
+        "\"problems\": []",
+    ] {
+        assert!(a.contains(needle), "report lacks {needle}:\n{a}");
+    }
+    assert!(a.contains(&format!("\"state_hash\": \"{}\"", state_hash(&out))), "{a}");
+    assert!(!a.contains("timing"), "{a}");
+
+    let timed = dir.join("timed.json");
+    let out = demo(&[
+        "--headless",
+        "--autopilot",
+        "--size",
+        "160x90",
+        "--frames",
+        "30",
+        "--frame-report",
+        "--report",
+        s(&timed),
+    ]);
+    assert!(out.status.success());
+    let t = std::fs::read_to_string(&timed).unwrap();
+    assert_eq!(validate(&t), Ok(()), "{t}");
+    assert!(t.contains("\"p99_ms\""), "{t}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_report_lists_every_problem_and_keeps_the_first_exit_code() {
+    let dir = scratch("problems");
+    let report = dir.join("r.json");
+    // wrong golden hash (exit 4) AND the game's own expectation fails (exit 2) AND a shot beyond --frames
+    let out = demo(&[
+        "--headless",
+        "--autopilot",
+        "--size",
+        "160x90",
+        "--frames",
+        "30",
+        "--expect-state-hash",
+        "0123456789abcdef",
+        "--expect-coins",
+        "24",
+        "--shot",
+        "500",
+        s(&dir.join("late.png")),
+        "--report",
+        s(&report),
+    ]);
+    assert_eq!(out.status.code(), Some(4), "exit codes keep their order of precedence");
+    let json = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(validate(&json), Ok(()), "{json}");
+    assert!(json.contains("\"status\": \"fail\"") && json.contains("\"exit_code\": 4"), "{json}");
+    assert!(json.contains("\"state_hash_matches\": false"), "{json}");
+    assert!(
+        json.contains("STATE HASH MISMATCH") && json.contains("FAILED (check returned") && json.contains("never fired"),
+        "{json}"
+    );
+    assert!(json.contains("\"reached\": false"), "{json}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bad_command_line_still_leaves_a_report_when_one_was_asked_for() {
+    let dir = scratch("cli");
+    let report = dir.join("r.json");
+    let out = demo(&["--report", s(&report), "--frmes", "5"]);
+    assert_eq!(out.status.code(), Some(64));
+    let err = text(&out.stderr);
+    assert!(err.contains("unknown option '--frmes' (did you mean '--frames'?)"), "{err}");
+    let json = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(validate(&json), Ok(()), "{json}");
+    assert!(json.contains("\"status\": \"error\"") && json.contains("did you mean"), "{json}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dump_state_writes_a_readable_snapshot_that_matches_the_trace() {
+    let dir = scratch("dump");
+    let (trace, dump) = (dir.join("trace.txt"), dir.join("dump.json"));
+    fn args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+        let mut a: Vec<&str> = vec!["--headless", "--autopilot", "--size", "160x90", "--frames", "60"];
+        a.extend_from_slice(extra);
+        a
+    }
+    let plain = demo(&args(&[]));
+    let with = args(&["--state-trace", s(&trace), "--dump-state", s(&dump), "--dump-at", "30"]);
+    let dumped = demo(&with);
+    assert!(dumped.status.success(), "{}", text(&dumped.stderr));
+    assert_eq!(state_hash(&plain), state_hash(&dumped), "dumping must not change the simulation");
+
+    let json = std::fs::read_to_string(&dump).unwrap();
+    assert_eq!(validate(&json), Ok(()), "{json}");
+    let want = std::fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("30 "))
+        .expect("trace has frame 30")
+        .to_owned();
+    assert!(
+        json.contains(&format!("\"state_hash\": \"{want}\"")),
+        "dump at 30 must carry the trace's hash {want}:\n{}",
+        &json[..400.min(json.len())]
+    );
+    assert!(json.contains("\"frames_completed\": 31"), "{}", &json[..300.min(json.len())]);
+    assert!(json.contains("\"entities\": ["), "{json}");
+    assert!(json.contains("\"Transform\"") && json.contains("\"Collider\"") && json.contains("\"position\""), "{json}");
+
+    // without --dump-at the dump follows the last frame, and the same run dumps the same bytes
+    let last = dir.join("last.json");
+    let again = dir.join("again.json");
+    assert!(demo(&args(&["--dump-state", s(&last)])).status.success());
+    assert!(demo(&args(&["--dump-state", s(&again)])).status.success());
+    let last_json = std::fs::read_to_string(&last).unwrap();
+    assert_eq!(last_json, std::fs::read_to_string(&again).unwrap());
+    assert!(
+        last_json.contains(&format!("\"state_hash\": \"{}\"", state_hash(&plain))),
+        "{}",
+        &last_json[..300.min(last_json.len())]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_arena_dump_includes_the_games_own_facts() {
+    let dir = scratch("arena_dump");
+    let dump = dir.join("d.json");
+    let out = arena(&[
+        "--headless",
+        "--autopilot",
+        "--size",
+        "160x90",
+        "--frames",
+        "120",
+        "--no-title",
+        "--dump-state",
+        s(&dump),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let json = std::fs::read_to_string(&dump).unwrap();
+    assert_eq!(validate(&json), Ok(()), "{json}");
+    assert!(
+        json.contains("\"scene\": {") && json.contains("\"wave\""),
+        "the arena reports its wave state:\n{}",
+        &json[json.len().saturating_sub(600)..]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dump_options_are_checked() {
+    let out = demo(&["--headless", "--frames", "5", "--dump-at", "3"]);
+    assert_eq!(out.status.code(), Some(64));
+    let err = text(&out.stderr);
+    assert!(err.contains("--dump-at: has no effect without --dump-state") && err.contains("fix:"), "{err}");
+
+    let dir = scratch("dump_beyond");
+    let (dump, report) = (dir.join("d.json"), dir.join("r.json"));
+    let out = demo(&[
+        "--headless",
+        "--size",
+        "160x90",
+        "--frames",
+        "5",
+        "--dump-state",
+        s(&dump),
+        "--dump-at",
+        "50",
+        "--report",
+        s(&report),
+    ]);
+    assert!(out.status.success(), "a dump frame beyond the run is a warning, as for --shot");
+    assert!(!dump.exists());
+    assert!(text(&out.stderr).contains("--dump-at 50 is beyond --frames 5"));
+    let json = std::fs::read_to_string(&report).unwrap();
+    assert!(json.contains("\"written\": false") && json.contains("is beyond --frames"), "{json}");
+
+    let out = demo(&["--headless", "--frames", "5", "--dump-state", "/definitely/not/a/dir/d.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("cannot write the --dump-state file"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_that_cannot_be_written_is_a_fatal_error() {
+    let out = demo(&["--headless", "--frames", "5", "--size", "160x90", "--report", "/definitely/not/a/dir/r.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("cannot write the --report file"));
+}
+
+#[test]
+fn key_name_typos_get_suggestions_on_the_command_line_too() {
+    let out = demo(&["--headless", "--press", "5", "spce"]);
+    assert_eq!(out.status.code(), Some(64));
+    let err = text(&out.stderr);
+    assert!(err.contains("did you mean 'space'?"), "{err}");
+}
