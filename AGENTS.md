@@ -1,0 +1,181 @@
+# AGENTS.md: building a game with Prism
+
+Prism is a small 2D game engine in Rust (Cargo workspace, Rust 1.88+, no system libraries). The simulation is
+**deterministic**: the same seed, inputs and frame count always give the same world, bit for bit. That is what makes
+it easy to work on without a screen: you run the game headless, read a JSON report, look at a world dump and a
+screenshot, and repeat.
+
+If this file and the code disagree, the code is right; please fix this file.
+
+## The loop
+
+```sh
+cargo build -p prism-games --bins                      # compile (cargo check is faster while editing)
+cargo run -q -p prism-games --bin prism_demo -- \
+    --headless --autopilot --size 640x360 --frames 600 \
+    --report /tmp/report.json --shot 599 /tmp/last.png --dump-state /tmp/world.json
+```
+
+* **`/tmp/report.json`** says whether the run passed (`"status": "pass"`), its exit code, both hashes, which
+  screenshots were taken and every problem found (`"problems": []` when there are none). Read this first.
+* **`/tmp/world.json`** is every live entity with its components (position, velocity, collider, sprite, ...) and the
+  scene's own facts, after the last frame (or `--dump-at FRAME`). Use it to *see* what the simulation did.
+* **`/tmp/last.png`** is the picture at frame 599, if you can look at images.
+* The command prints one result line: `[game] N frames, <summary>, frame hash H, state hash S`.
+
+Exit codes: `0` ok, `1` fatal error (for example a file could not be written), `2` the game's own check failed,
+`3` not deterministic, `4` state hash differs from `--expect-state-hash`, `64` bad command line, bad input script or
+bad map. Errors look like `file:line:column: what is wrong` followed by `fix: what to do`; do what the fix line says.
+
+### Flags every game has
+
+| flag | what it does |
+|---|---|
+| `--headless` | software renderer, no window; runs `--frames N` (default depends on the game) and exits |
+| `--autopilot` | the game's bot plays, through the same input a person uses (if the game has one) |
+| `--frames N`, `--size WxH`, `--seed N` | length, resolution, RNG seed |
+| `--shot F PATH` | PNG of frame F (repeatable) |
+| `--press F KEY` | tap KEY at frame F (down for 3 frames); repeatable |
+| `--input FILE` | replay key events: one `FRAME KEY ACTION` per line, ACTION is `down`, `up` or `tap`; `#` starts a comment |
+| `--report PATH` | write the outcome of the run as JSON (also written when the command line itself was wrong) |
+| `--dump-state PATH` `--dump-at FRAME` | JSON snapshot of the world after FRAME's step (default: the last frame) |
+| `--state-trace PATH` | one state hash per frame; diff two traces to find the first frame two runs disagree |
+| `--verify-determinism` | run twice from scratch; exit 3 unless identical |
+| `--expect-state-hash HEX` | exit 4 unless the final state hash equals HEX (a golden test in one flag) |
+| `--frame-report` | wall-clock frame times (p50/p99/max); adds a `timing` object to the report |
+
+Example input script (`run.txt`), replayed with `--input run.txt`:
+
+```text
+# walk right for a second, then jump
+10  right down
+70  right up
+72  space tap
+```
+
+Key names: letters and digits, `f1` to `f12`, `left right up down`, `space`, `enter`, `escape`, `tab`,
+`backspace`, `shift`, `ctrl`. A typo gets a did-you-mean suggestion.
+
+## A complete game in one file
+
+This compiles and runs headless (it is checked by `cargo test`). A game is a `Scene` (what happens) plus a `Game`
+(how the harness starts it); `run_game::<YourGame>()` in `main` gives it every flag above.
+
+```rust
+use prism::harness::{CommonOptions, Game, run_game_with_args};
+use prism::prelude::*;
+
+struct Walker {
+    player: Entity,
+    steps: i32,
+}
+
+impl Scene for Walker {
+    fn on_enter(&mut self, e: &mut Engine) {
+        e.spawn_static_rect(vec2(0.0, 200.0), vec2(2000.0, 80.0), Color::from_hex(0x3A5A40), 0);
+        self.player = e.spawn_dynamic_rect(vec2(0.0, 100.0), vec2(40.0, 40.0), Color::from_hex(0xFFB703), 1.0);
+        e.world.insert(self.player, CameraTarget::default());
+        e.input.bind("left", &[Key::A, Key::Left]);
+        e.input.bind("right", &[Key::D, Key::Right]);
+    }
+
+    // Variable-rate update: read input, set velocities. Physics runs later, in fixed 1/60 s steps.
+    fn on_update(&mut self, e: &mut Engine, _dt: f32) {
+        let dir = e.input.axis("left", "right");
+        if let Some(v) = e.world.get_mut::<Velocity>(self.player) {
+            v.linear.x = 300.0 * dir;
+        }
+        if dir != 0.0 {
+            self.steps += 1;
+        }
+    }
+
+    // Plain fields that affect the simulation must be hashed, or a desync in them is invisible.
+    fn on_hash(&self, _: &Engine, h: &mut StateHasher) {
+        h.add_i32(self.steps);
+    }
+
+    // Shows up under "scene" in --dump-state.
+    fn on_dump(&self, _: &Engine, w: &mut JsonWriter) {
+        w.field_i64("steps", i64::from(self.steps));
+    }
+}
+
+struct WalkerGame;
+
+impl Game for WalkerGame {
+    type Options = ();
+    const BINARY: &'static str = "walker";
+    const TITLE: &'static str = "Walker";
+    const TAG: &'static str = "walker";
+
+    fn make_scene(_: &CommonOptions, _: &()) -> Result<Box<dyn Scene>, String> {
+        Ok(Box::new(Walker { player: NULL_ENTITY, steps: 0 }))
+    }
+    fn summary(e: &Engine, _: &()) -> String {
+        format!("steps {}", e.scene::<Walker>().map_or(0, |w| w.steps))
+    }
+}
+
+// main() is `fn main() -> std::process::ExitCode { prism::harness::run_game::<WalkerGame>() }`.
+// A test runs the same game headless, with scripted input, and checks the exit code:
+let args = ["--headless", "--size", "160x90", "--frames", "30", "--press", "5", "d"].map(String::from);
+assert_eq!(run_game_with_args::<WalkerGame>(&args), 0);
+```
+
+To add a binary: a one-line `src/bin/<name>.rs` that calls `run_game`, and a `[[bin]]` entry in
+`crates/prism-games/Cargo.toml`.
+
+## Rules that keep it deterministic
+
+Break these and the golden tests fail, or worse, pass on your machine only.
+
+1. Trigonometry and `exp`: use `prism::fm::{sin, cos, tan, atan, atan2, exp}`, never `f32::sin` and friends. Use
+   `prism::types::{minf, maxf, clampf}`, not `f32::min/max/clamp`.
+2. Never iterate a `HashMap` or `HashSet` in code that affects the simulation without sorting first.
+3. Never read the clock, thread ids or addresses in simulation code. Randomness comes from `engine.rng` only.
+4. Components that change the simulation: `engine.world.track::<T>(|c, h| h.add_float(c.x))` in `on_enter`. Plain
+   scene fields: `Scene::on_hash`.
+5. Do not change the numbers in `crates/prism-games/tests/golden/runs.txt` to make a test pass. A changed golden
+   is either an intended gameplay change (re-record with `scripts/update_goldens.sh` and say why in the commit)
+   or a determinism bug.
+6. `unsafe` exists only in `crates/prism/src/ecs.rs` and `simd.rs`. Do not add it elsewhere. Do not add
+   dependencies without asking.
+
+## Things that surprise people
+
+* +Y is **down**. Positions are in pixels. Physics boxes and circles do not rotate (`Transform::rotation` is
+  visual only).
+* Structural changes (create, destroy, insert, remove) are not allowed inside `world.each(...)`: the compiler
+  stops you. Collect entities first, then change the world.
+* During a scene callback the scene itself is detached from the engine: `engine.scene::<T>()` is `None` there, and
+  `set_scene` takes effect at the next step.
+* Collision, trigger and fault events arrive in `Scene::on_physics_event` *after* the step, so handlers may spawn
+  and destroy entities.
+* `Engine::step(0.0)` advances exactly one fixed step per frame. Headless runs always do that; a window follows the
+  wall clock. Only the first is reproducible.
+* Screenshots and the frame hash come from the software rasteriser and are not part of the state hash; the *state*
+  hash is the one to compare across machines.
+
+## Where things are
+
+| path | what |
+|---|---|
+| `crates/prism/src/engine.rs` | `Engine`, `Scene`, the frame loop, `state_hash`, `dump_state` |
+| `crates/prism/src/harness.rs` | `Game`, the command line, headless runs, `--report` |
+| `crates/prism/src/{ecs,components,physics}.rs` | world and queries, built-in components, physics |
+| `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
+| `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
+| `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line |
+| `docs/DETERMINISM.md`, `docs/PHYSICS.md`, `docs/RENDERING.md` | the contracts in detail |
+| `docs/ROADMAP_STATUS.md` | what is done and what is not (and what is UNVERIFIED) |
+
+## Before you finish
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace            # includes every golden run
+```
+
+All three must pass. Say what you ran and what you could not run.
