@@ -86,6 +86,20 @@ pub struct PhysicsConfig {
     pub max_speed: f32,
     /// Impacts slower than this don't bounce.
     pub restitution_threshold: f32,
+    /// Opt-in: islands of dynamic bodies that stay at rest for [`sleep_delay`](Self::sleep_delay) seconds fall asleep
+    /// (they stop being integrated and solved, but keep their contacts and events) and wake when something touches
+    /// them, when the game moves them or changes their collider, when their support disappears, or on
+    /// [`Physics::wake`]. Off by default: with it off the simulation is bit-identical to a build without the feature.
+    /// Turning it on changes results (a sleeping body is held still), so it has its own goldens.
+    pub sleeping: bool,
+    /// Seconds a body must stay below the speed limits before its island may sleep.
+    pub sleep_delay: f32,
+    /// Fastest net linear speed (pixels/s, the distance a body really moved over a step divided by the step) that
+    /// still counts as at rest. Net motion rather than velocity, because the solver leaves a residual velocity on
+    /// bodies it holds in place inside a deep stack.
+    pub sleep_linear: f32,
+    /// Fastest net angular speed (radians/s) that still counts as at rest.
+    pub sleep_angular: f32,
 }
 
 impl Default for PhysicsConfig {
@@ -100,6 +114,10 @@ impl Default for PhysicsConfig {
             contact_margin: 0.5,
             max_speed: 2400.0,
             restitution_threshold: 60.0,
+            sleeping: false,
+            sleep_delay: 0.5,
+            sleep_linear: 12.0,
+            sleep_angular: 0.2,
         }
     }
 }
@@ -361,6 +379,11 @@ struct Body {
     movable: bool,
     prev_center: Vec2,
     aabb: Rect,
+    /// Position and rotation when the step began: a sleeper candidate is judged by how far it really moved.
+    start_pos: Vec2,
+    start_rot: f32,
+    /// Sleeping (see `PhysicsConfig::sleeping`): not integrated, not moved by the solver.
+    asleep: bool,
 }
 
 impl Body {
@@ -616,6 +639,21 @@ struct ContactLog {
     debug: Vec<ContactPoint>,
 }
 
+/// Per-entity sleep bookkeeping; only used while `PhysicsConfig::sleeping` is on.
+#[derive(Clone, Copy, Debug)]
+struct Sleeper {
+    entity: Entity,
+    /// Seconds spent below the speed limits.
+    rest: f32,
+    asleep: bool,
+    /// Bodies that fell asleep together share an island number and wake together.
+    island: u32,
+    /// State when it fell asleep: a difference means the game moved it.
+    pos: Vec2,
+    rot: f32,
+    col: Collider,
+}
+
 #[derive(Debug, Default)]
 pub struct Physics {
     pub config: PhysicsConfig,
@@ -633,6 +671,19 @@ pub struct Physics {
     is_large: Vec<u8>,
     chunks: Vec<PairChunk>,
     jobs: JobSystem,
+
+    // Sleeping (all empty unless `config.sleeping`).
+    sleepers: Vec<Option<Sleeper>>,
+    asleep_list: Vec<Entity>,
+    wake_requests: Vec<Entity>,
+    wake_all: bool,
+    wake_islands: Vec<u32>,
+    sleep_gravity: Vec2,
+    island_counter: u32,
+    sleep_uf: Vec<u32>,
+    sleep_ok: Vec<u8>,
+    sleep_island_of: Vec<u32>,
+    sleep_block: Vec<u8>,
 
     contacts_prev: HashSet<PairKey, FastBuild>,
     log: ContactLog,
@@ -748,6 +799,10 @@ fn solve_pair(cfg: &PhysicsConfig, a: &mut Body, b: &mut Body, record_debug: boo
         log.debug.push(ContactPoint { point: b.center() - n * ext, normal: n });
     }
 
+    if a.asleep || b.asleep {
+        return; // contact is reported, but a sleeping body is held still
+    }
+
     // Positional correction.
     if m.depth > cfg.slop {
         let corr = (m.depth - cfg.slop) * cfg.correction / inv_sum;
@@ -855,6 +910,11 @@ impl Physics {
         self.log.now.clear();
         self.log.fresh.clear();
         self.log.debug.clear();
+        if self.config.sleeping {
+            self.sleep_begin();
+        } else if !self.sleepers.is_empty() {
+            self.clear_sleep_state(); // the option was switched off: everything wakes
+        }
 
         let substeps = self.config.substeps.max(1);
         let iterations = self.config.iterations.max(1);
@@ -868,7 +928,9 @@ impl Physics {
             }
             let cfg = self.config;
             for b in &mut self.bodies {
-                if let (Some(rb), Some(v)) = (&b.rb, &mut b.vel) {
+                if let (Some(rb), Some(v)) = (&b.rb, &mut b.vel)
+                    && !b.asleep
+                {
                     integrate_one(&cfg, max2, h, rb, v, &mut b.pos, &mut b.rot);
                 }
             }
@@ -885,17 +947,26 @@ impl Physics {
                 b.aabb = Rect::from_center(b.center(), half_vec(&b.col)).expanded(margin);
             }
             self.build_pairs();
+            if !self.asleep_list.is_empty() {
+                self.sleep_wake_touched();
+            }
 
             let Physics { config, bodies, solid_pairs, log, .. } = &mut *self;
             for it in 0..iterations {
                 let record_debug = s == substeps - 1 && it == 0;
                 for p in solid_pairs.iter() {
                     let (a, b) = pair_mut(bodies, p.a as usize, p.b as usize);
+                    if (a.asleep || b.asleep) && !record_debug {
+                        continue; // resting pairs are only observed once per step
+                    }
                     solve_pair(config, a, b, record_debug, log);
                 }
             }
         }
 
+        if self.config.sleeping {
+            self.sleep_end(dt);
+        }
         self.write_back(world);
 
         // New contacts: first seen this step and not already touching last step.
@@ -970,6 +1041,7 @@ impl Physics {
         self.triggers_now.clear();
         self.release_bodies();
         self.grid.clear();
+        self.clear_sleep_state();
     }
 
     /// Cumulative number of non-finite values repaired (see [`PhysicsFault`]). Normally 0.
@@ -997,11 +1069,47 @@ impl Physics {
             h.add_u64(t.trigger.pack());
             h.add_u64(t.other.pack());
         }
+        if self.config.sleeping {
+            // Rest timers and sleep flags steer future steps, so they are part of the state (only when the option is
+            // on: with it off the hash is exactly what it was before the feature existed).
+            h.add_u64(u64::from(self.island_counter));
+            for s in self.sleepers.iter().flatten() {
+                if lookup(&self.body_of, &self.bodies, s.entity).is_some() && (s.asleep || s.rest > 0.0) {
+                    h.add_u64(s.entity.pack());
+                    h.add_u32(s.rest.to_bits());
+                    h.add_u32(u32::from(s.asleep));
+                    h.add_u32(s.island);
+                }
+            }
+        }
     }
 
     /// Colliders simulated by the last step.
     pub fn body_count(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// Whether `e` is asleep (always `false` while `PhysicsConfig::sleeping` is off).
+    pub fn is_asleep(&self, e: Entity) -> bool {
+        self.sleepers.get(e.index as usize).and_then(|s| s.as_ref()).is_some_and(|s| s.entity == e && s.asleep)
+    }
+
+    /// Number of sleeping bodies.
+    pub fn sleeping_count(&self) -> usize {
+        self.asleep_list.len()
+    }
+
+    /// Wakes the island `e` sleeps in (and restarts its rest timer if it is awake); takes effect at the next step.
+    /// Does nothing for an entity that is not simulated.
+    pub fn wake(&mut self, e: Entity) {
+        if self.config.sleeping {
+            self.wake_requests.push(e);
+        }
+    }
+
+    /// Wakes every sleeping body; takes effect at the next step.
+    pub fn wake_all(&mut self) {
+        self.wake_all = true;
     }
 
     pub fn debug_contacts(&self) -> &[ContactPoint] {
@@ -1095,12 +1203,15 @@ impl Physics {
                 col: *c,
                 pos: t.position,
                 rot: t.rotation,
+                start_pos: t.position,
+                start_rot: t.rotation,
                 rb,
                 vel,
                 inv_mass,
                 movable: dynamic || kinematic,
                 prev_center: Vec2::ZERO,
                 aabb: Rect::default(),
+                asleep: false,
             });
         });
     }
@@ -1141,6 +1252,267 @@ impl Physics {
                 rb.ground_velocity = brb.ground_velocity;
             }
         });
+    }
+
+    // ───────────────────────── sleeping ─────────────────────────
+
+    fn clear_sleep_state(&mut self) {
+        self.sleepers.clear();
+        self.asleep_list.clear();
+        self.wake_requests.clear();
+        self.wake_all = false;
+        self.wake_islands.clear();
+        self.island_counter = 0;
+    }
+
+    fn sleeper_mut(sleepers: &mut [Option<Sleeper>], e: Entity) -> Option<&mut Sleeper> {
+        sleepers.get_mut(e.index as usize)?.as_mut().filter(|s| s.entity == e)
+    }
+
+    /// Start of a step: wakes islands whose body was moved, changed or removed from outside, or on request, and
+    /// flags the bodies that stay asleep.
+    fn sleep_begin(&mut self) {
+        let Physics {
+            config,
+            bodies,
+            body_of,
+            sleepers,
+            asleep_list,
+            wake_requests,
+            wake_all,
+            wake_islands,
+            sleep_gravity,
+            ..
+        } = self;
+        wake_islands.clear();
+        let gravity_changed = *sleep_gravity != config.gravity;
+        *sleep_gravity = config.gravity;
+        for &e in asleep_list.iter() {
+            let Some(s) = Self::sleeper_mut(sleepers, e) else { continue };
+            let unchanged = !gravity_changed
+                && !*wake_all
+                && lookup(body_of, bodies, e).is_some_and(|b| {
+                    b.inv_mass > 0.0
+                        && b.pos == s.pos
+                        && b.rot == s.rot
+                        && b.col == s.col
+                        && b.vel.is_some_and(|v| v.linear == Vec2::ZERO && v.angular == 0.0)
+                });
+            if !unchanged {
+                wake_islands.push(s.island);
+            }
+        }
+        for &e in wake_requests.iter() {
+            if let Some(s) = Self::sleeper_mut(sleepers, e) {
+                if s.asleep {
+                    wake_islands.push(s.island);
+                } else {
+                    s.rest = 0.0;
+                }
+            }
+        }
+        wake_requests.clear();
+        *wake_all = false;
+        self.wake_marked();
+        let Physics { bodies, body_of, asleep_list, .. } = self;
+        for &e in asleep_list.iter() {
+            if let Some(&i) = body_of.get(e.index as usize)
+                && i != NO_BODY
+                && bodies[i as usize].e == e
+            {
+                bodies[i as usize].asleep = true;
+            }
+        }
+    }
+
+    /// Wakes every sleeper whose island is listed in `wake_islands`.
+    fn wake_marked(&mut self) {
+        if self.wake_islands.is_empty() {
+            return;
+        }
+        self.wake_islands.sort_unstable();
+        self.wake_islands.dedup();
+        let Physics { bodies, body_of, sleepers, asleep_list, wake_islands, .. } = self;
+        asleep_list.retain(|&e| {
+            let Some(s) = Self::sleeper_mut(sleepers, e) else { return false };
+            if wake_islands.binary_search(&s.island).is_err() {
+                return true;
+            }
+            s.asleep = false;
+            s.rest = 0.0;
+            if let Some(&i) = body_of.get(e.index as usize)
+                && i != NO_BODY
+                && bodies[i as usize].e == e
+            {
+                bodies[i as usize].asleep = false;
+            }
+            false
+        });
+        wake_islands.clear();
+    }
+
+    /// After the pairs of a substep are known: a sleeper that something awake and able to move overlaps wakes up,
+    /// together with the rest of its island.
+    fn sleep_wake_touched(&mut self) {
+        let Physics { bodies, solid_pairs, sleepers, wake_islands, .. } = self;
+        wake_islands.clear();
+        for p in solid_pairs.iter() {
+            let (a, b) = (&bodies[p.a as usize], &bodies[p.b as usize]);
+            if a.asleep == b.asleep {
+                continue;
+            }
+            let (sleeper, other) = if a.asleep { (a, b) } else { (b, a) };
+            let moving = other.inv_mass > 0.0 || other.vel.is_some_and(|v| v.linear != Vec2::ZERO || v.angular != 0.0);
+            if other.movable
+                && moving
+                && let Some(s) = Self::sleeper_mut(sleepers, sleeper.e)
+            {
+                wake_islands.push(s.island);
+            }
+        }
+        self.wake_marked();
+    }
+
+    /// End of a step, before the results are written back: advances rest timers, wakes sleepers that lost a
+    /// contact, and puts islands whose members have all rested long enough to sleep (their velocity becomes zero).
+    fn sleep_end(&mut self, dt: f32) {
+        let Physics { config, bodies, sleepers, asleep_list, wake_islands, log, contacts_prev, .. } = self;
+        let delay = maxf(0.0, config.sleep_delay);
+        let (lin2, ang) = (config.sleep_linear * config.sleep_linear, config.sleep_angular);
+        let mut any_ready = false;
+
+        for b in bodies.iter() {
+            if b.asleep || !b.movable || b.inv_mass <= 0.0 {
+                continue;
+            }
+            let idx = b.e.index as usize;
+            if sleepers.len() <= idx {
+                sleepers.resize(idx + 1, None);
+            }
+            let slot = &mut sleepers[idx];
+            if slot.as_ref().is_none_or(|s| s.entity != b.e) {
+                *slot = Some(Sleeper {
+                    entity: b.e,
+                    rest: 0.0,
+                    asleep: false,
+                    island: 0,
+                    pos: b.pos,
+                    rot: b.rot,
+                    col: b.col,
+                });
+            }
+            let Some(s) = slot.as_mut() else { continue };
+            // Judged by net motion over the step, not by the velocity left in the body: in a deep stack the solver
+            // leaves a residual velocity on bodies that it holds in place, and those are at rest.
+            let at_rest =
+                (b.pos - b.start_pos).length_sq() <= lin2 * dt * dt && (b.rot - b.start_rot).abs() <= ang * dt;
+            if at_rest {
+                s.rest += dt;
+                any_ready |= s.rest >= delay;
+            } else {
+                s.rest = 0.0;
+            }
+        }
+
+        // A contact a sleeper had last step that is gone now (its support was removed or moved) wakes its island.
+        if !asleep_list.is_empty() {
+            wake_islands.clear();
+            for k in contacts_prev.iter() {
+                if log.now.contains(k) {
+                    continue;
+                }
+                for packed in [k.a, k.b] {
+                    let e = Entity { index: packed as u32, generation: (packed >> 32) as u32 };
+                    if let Some(s) = Self::sleeper_mut(sleepers, e)
+                        && s.asleep
+                    {
+                        wake_islands.push(s.island);
+                    }
+                }
+            }
+            self.wake_marked();
+        }
+        if !any_ready {
+            return;
+        }
+
+        // Islands: dynamic bodies linked by overlapping pairs. An island may sleep when every member has rested long
+        // enough and nothing in it touches a moving kinematic body.
+        let Physics {
+            bodies,
+            solid_pairs,
+            sleepers,
+            asleep_list,
+            island_counter,
+            sleep_uf,
+            sleep_ok,
+            sleep_island_of,
+            sleep_block,
+            ..
+        } = self;
+        let n = bodies.len();
+        sleep_uf.clear();
+        sleep_uf.extend(0..n as u32);
+        sleep_block.clear();
+        sleep_block.resize(n, 0);
+        let dynamic = |b: &Body| b.movable && b.inv_mass > 0.0;
+        let moving = |b: &Body| b.vel.is_some_and(|v| v.linear != Vec2::ZERO || v.angular != 0.0);
+        for p in solid_pairs.iter() {
+            let (a, b) = (&bodies[p.a as usize], &bodies[p.b as usize]);
+            match (dynamic(a), dynamic(b)) {
+                (true, true) => {
+                    let (ra, rb) = (uf_find(sleep_uf, p.a), uf_find(sleep_uf, p.b));
+                    if ra != rb {
+                        sleep_uf[ra.max(rb) as usize] = ra.min(rb);
+                    }
+                }
+                (true, false) if b.movable && moving(b) => sleep_block[p.a as usize] = 1,
+                (false, true) if a.movable && moving(a) => sleep_block[p.b as usize] = 1,
+                _ => {}
+            }
+        }
+        sleep_ok.clear();
+        sleep_ok.resize(n, 1);
+        for (i, b) in bodies.iter().enumerate() {
+            if b.asleep || !dynamic(b) {
+                continue;
+            }
+            let rested = sleepers
+                .get(b.e.index as usize)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.entity == b.e && s.rest >= delay);
+            if !rested || sleep_block[i] != 0 {
+                let r = uf_find(sleep_uf, i as u32);
+                sleep_ok[r as usize] = 0;
+            }
+        }
+        sleep_island_of.clear();
+        sleep_island_of.resize(n, 0);
+        for (i, b) in bodies.iter_mut().enumerate() {
+            if b.asleep || !dynamic(b) {
+                continue;
+            }
+            let r = uf_find(sleep_uf, i as u32) as usize;
+            if sleep_ok[r] == 0 {
+                continue;
+            }
+            if sleep_island_of[r] == 0 {
+                *island_counter += 1;
+                sleep_island_of[r] = *island_counter;
+            }
+            if let Some(s) = Self::sleeper_mut(sleepers, b.e) {
+                s.asleep = true;
+                s.island = sleep_island_of[r];
+                s.pos = b.pos;
+                s.rot = b.rot;
+                s.col = b.col;
+                asleep_list.push(b.e);
+            }
+            if let Some(v) = b.vel.as_mut() {
+                *v = Velocity::default();
+            }
+            b.asleep = true;
+        }
     }
 
     fn build_pairs(&mut self) {
@@ -1241,6 +1613,16 @@ impl Physics {
 
 /// The body simulated for entity `e` this step, if any.
 #[inline]
+/// Union-find root with path halving.
+fn uf_find(uf: &mut [u32], mut x: u32) -> u32 {
+    while uf[x as usize] != x {
+        let up = uf[uf[x as usize] as usize];
+        uf[x as usize] = up;
+        x = up;
+    }
+    x
+}
+
 fn lookup<'a>(body_of: &[u32], bodies: &'a [Body], e: Entity) -> Option<&'a Body> {
     let i = *body_of.get(e.index as usize)?;
     if i == NO_BODY {
