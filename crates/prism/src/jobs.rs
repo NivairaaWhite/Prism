@@ -109,6 +109,12 @@ impl JobSystem {
     }
 }
 
+impl std::fmt::Debug for JobSystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobSystem").field("threads", &self.threads).finish()
+    }
+}
+
 impl Default for JobSystem {
     fn default() -> Self {
         JobSystem::new(1)

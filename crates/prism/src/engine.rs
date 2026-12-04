@@ -397,6 +397,16 @@ impl Engine {
         id
     }
 
+    // ---- threads ----
+
+    /// Worker threads for the parts of a frame that can use them (the rasteriser and the physics broadphase);
+    /// `0` = automatic, `1` = everything inline. Never changes a result: the simulation state hash and the pixels are
+    /// bit-identical at every thread count.
+    pub fn set_thread_count(&mut self, threads: usize) {
+        self.renderer.set_thread_count(threads);
+        self.physics.set_thread_count(threads);
+    }
+
     // ---- scenes ----
 
     /// Queues a scene switch; it takes effect at the start of the next step.
