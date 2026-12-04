@@ -1276,7 +1276,47 @@ impl PlayScene {
     }
 }
 
+impl Dump for Enemy {
+    fn dump(&self, w: &mut JsonWriter) {
+        w.begin_object();
+        w.field_u64("kind", self.kind as u64).field_f32("hp", self.hp).field_f32("timer", self.timer);
+        w.field_i64("state", i64::from(self.state)).field_f32("flash", self.flash);
+        w.end_object();
+    }
+}
+
+impl Dump for Bullet {
+    fn dump(&self, w: &mut JsonWriter) {
+        w.begin_object();
+        w.field_bool("friendly", self.friendly)
+            .field_f32("damage", self.damage)
+            .field_i64("pierce", i64::from(self.pierce));
+        w.end_object();
+    }
+}
+
+impl Dump for Pickup {
+    fn dump(&self, w: &mut JsonWriter) {
+        w.begin_object().field_str("kind", &format!("{:?}", self.kind).to_lowercase()).end_object();
+    }
+}
+
+impl Dump for SpawnWarning {
+    fn dump(&self, w: &mut JsonWriter) {
+        w.begin_object().field_u64("kind", self.kind as u64).field_f32("time", self.time).end_object();
+    }
+}
+
 impl Scene for PlayScene {
+    fn on_dump(&self, _: &Engine, w: &mut JsonWriter) {
+        w.field_str("name", "arena play");
+        w.field_i64("wave", i64::from(self.wave)).field_i64("score", i64::from(self.score));
+        w.field_i64("kills", i64::from(self.kills)).field_i64("combo", i64::from(self.combo));
+        w.field_f32("hp", self.hp).field_bool("dead", self.dead).field_bool("in_intermission", self.in_intermission);
+        w.field_u64("spawns_queued", (self.queue.len() - self.qpos.min(self.queue.len())) as u64);
+        w.field_vec2("aim", self.aim.x, self.aim.y);
+    }
+
     fn on_enter(&mut self, e: &mut Engine) {
         bind_keys(e);
         let (map_player, seed, runs) = {
@@ -1702,6 +1742,13 @@ impl Game for Arena {
     const TITLE: &'static str = "Prism Arena";
     const TAG: &'static str = "arena";
     const DEFAULT_FRAMES: i32 = 3600;
+
+    fn register_dump(dump: &mut DumpRegistry) {
+        dump.register::<Enemy>("Enemy");
+        dump.register::<Bullet>("Bullet");
+        dump.register::<Pickup>("Pickup");
+        dump.register::<SpawnWarning>("SpawnWarning");
+    }
 
     fn add_options(cli: &mut GameCli<ArenaOptions>) {
         cli.custom("--map", 1, "FILE", "load a custom arena ('#' wall, '.' floor, 'P' start, 'S' spawn)", |o, a| {

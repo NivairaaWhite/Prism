@@ -382,7 +382,31 @@ impl PlatformerScene {
     }
 }
 
+impl Dump for Coin {
+    fn dump(&self, w: &mut JsonWriter) {
+        w.begin_object().end_object();
+    }
+}
+
+impl Dump for MovingPlatform {
+    fn dump(&self, w: &mut JsonWriter) {
+        w.begin_object();
+        w.field_vec2("center", self.center.x, self.center.y).field_vec2(
+            "amplitude",
+            self.amplitude.x,
+            self.amplitude.y,
+        );
+        w.field_f32("period", self.period).field_f32("phase", self.phase);
+        w.end_object();
+    }
+}
+
 impl Scene for PlatformerScene {
+    fn on_dump(&self, _: &Engine, w: &mut JsonWriter) {
+        w.field_str("name", "platformer");
+        w.field_i64("coins_got", i64::from(self.coins_got)).field_i64("coins_total", i64::from(self.coins_total));
+    }
+
     fn on_hash(&self, _: &Engine, h: &mut StateHasher) {
         h.add_i32(self.coins_got);
         h.add_i32(self.coins_total);
@@ -604,6 +628,11 @@ impl Game for Demo {
     const TITLE: &'static str = "Prism - platformer demo";
     const TAG: &'static str = "demo";
     const DEFAULT_FRAMES: i32 = 900;
+
+    fn register_dump(dump: &mut DumpRegistry) {
+        dump.register::<Coin>("Coin");
+        dump.register::<MovingPlatform>("MovingPlatform");
+    }
 
     fn add_options(cli: &mut GameCli<DemoOptions>) {
         cli.integer(

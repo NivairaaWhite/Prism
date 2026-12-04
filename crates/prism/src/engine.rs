@@ -35,10 +35,12 @@ use std::time::Instant;
 use crate::animation::update_animations;
 use crate::camera::Camera2D;
 use crate::components::{BodyType, CameraTarget, Collider, Lifetime, RigidBody, Shape, Sprite, Transform, Velocity};
+use crate::dump::DumpRegistry;
 use crate::ecs::{Entity, World};
 use crate::hash::StateHasher;
 use crate::image::Image;
 use crate::input::{Input, Key};
+use crate::json::JsonWriter;
 use crate::pacing::Pacer;
 use crate::particles::ParticleSystem;
 use crate::physics::{Physics, PhysicsConfig, PhysicsEvent};
@@ -178,6 +180,9 @@ pub trait Scene: Any {
     /// Feeds the scene's own simulation state (timers, score, RNG, ...) into [`Engine::state_hash`].
     /// Components are better registered with `engine.world.track::<T>()`; this is for plain fields.
     fn on_hash(&self, _e: &Engine, _h: &mut StateHasher) {}
+    /// Adds the scene's own facts (score, wave, timers, ...) to [`Engine::dump_state`]. Called with `w` inside an
+    /// open JSON object: write fields with `w.field_*`. Must not change the scene.
+    fn on_dump(&self, _e: &Engine, _w: &mut JsonWriter) {}
 }
 
 impl dyn Scene {
@@ -229,6 +234,9 @@ pub struct Engine {
     pub debug_overlay: bool,
     /// F2: collider outlines + contacts.
     pub debug_colliders: bool,
+    /// Which component types [`Engine::dump_state`] shows. Starts with the engine's own components; a game adds its
+    /// own with `engine.dump.register::<T>("Name")`.
+    pub dump: DumpRegistry,
 
     config: EngineConfig,
     scene: Option<Box<dyn Scene>>,
@@ -293,6 +301,7 @@ impl Engine {
             paused: false,
             debug_overlay: false,
             debug_colliders: false,
+            dump: DumpRegistry::engine_defaults(),
             fixed_dt: 1.0 / f64::from(config.fixed_hz),
             scene: None,
             pending_scene: None,
@@ -696,6 +705,32 @@ impl Engine {
             self.scene = Some(scene);
         }
         h.value()
+    }
+
+    /// A readable JSON snapshot of the simulation right now: counters, camera, every live entity with its registered
+    /// components ([`Engine::dump`]) and whatever the scene adds in `Scene::on_dump`. Reads only; the state hash is
+    /// unchanged by calling it. Same state, same bytes.
+    pub fn dump_state(&mut self) -> String {
+        let hash = self.state_hash();
+        let mut w = JsonWriter::new();
+        w.begin_object();
+        w.field_u64("format", 1);
+        w.field_u64("frames_completed", self.frame);
+        w.field_u64("fixed_steps", self.fixed_steps);
+        w.field_f64("sim_time", self.sim_time);
+        w.field_hex("state_hash", hash);
+        w.field_vec2("camera_position", self.camera.position.x, self.camera.position.y);
+        w.field_f32("camera_zoom", self.camera.zoom);
+        w.field_bool("paused", self.paused);
+        self.dump.write_entities(&self.world, &mut w);
+        w.key("scene").begin_object();
+        if let Some(scene) = self.scene.take() {
+            scene.on_dump(self, &mut w);
+            self.scene = Some(scene);
+        }
+        w.end_object();
+        w.end_object();
+        w.finish()
     }
 
     /// Fixed steps simulated so far.
