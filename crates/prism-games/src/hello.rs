@@ -1,7 +1,24 @@
 //! The scene of the smallest useful Prism program: a controllable box on the ground. The `prism_hello` binary
 //! runs it; it lives in the library so tests (the allocation counter) can run the same scene.
 
+use prism::harness::{CommonOptions, Game};
 use prism::prelude::*;
+
+/// `prism_hello` as a [`Game`], so it has the same command line as the other games (`--headless`, `--frames`,
+/// `--shot`, `--report`, `--dump-state`, ...). Headless it runs two seconds (120 frames) unless told otherwise.
+pub struct HelloGame;
+
+impl Game for HelloGame {
+    type Options = ();
+    const BINARY: &'static str = "prism_hello";
+    const TITLE: &'static str = "Hello Prism";
+    const TAG: &'static str = "hello";
+    const DEFAULT_FRAMES: i32 = 120;
+
+    fn make_scene(_: &CommonOptions, _: &()) -> Result<Box<dyn Scene>, String> {
+        Ok(Box::new(Hello::new()))
+    }
+}
 
 pub struct Hello {
     pub player: Entity,

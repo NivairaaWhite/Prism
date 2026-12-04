@@ -326,3 +326,127 @@ fn key_name_typos_get_suggestions_on_the_command_line_too() {
     let err = text(&out.stderr);
     assert!(err.contains("did you mean 'space'?"), "{err}");
 }
+
+// ───────────────────────────── located map errors ─────────────────────────────
+
+fn map_error(tag: &str, rows: &[&str]) -> String {
+    let dir = scratch(tag);
+    let path = dir.join("arena.txt");
+    std::fs::write(&path, rows.join("\n")).unwrap();
+    let out = arena(&["--headless", "--map", s(&path)]);
+    assert_eq!(out.status.code(), Some(64), "{}", text(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+    text(&out.stderr).replace(s(&path), "arena.txt")
+}
+
+const WALL: &str = "############";
+
+fn room<'a>(mid: &[&'a str]) -> Vec<&'a str> {
+    let mut rows = vec![WALL];
+    rows.extend_from_slice(mid);
+    rows.push(WALL);
+    rows
+}
+
+#[test]
+fn map_errors_say_where_and_how_to_fix() {
+    let mid_ok = [
+        "#P.....S...#",
+        "#..........#",
+        "#.........S#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+    ];
+
+    // unknown tile: row 3, column 5
+    let mut rows = room(&mid_ok);
+    rows[3] = "#...x.....S#";
+    let e = map_error("tile", &rows);
+    assert!(e.contains("arena.txt:4:5: row 4, column 5: unknown tile 'x'"), "{e}");
+    assert!(e.contains("fix: use # for wall"), "{e}");
+
+    // open border
+    let mut rows = room(&mid_ok);
+    rows[5] = "...........#";
+    let e = map_error("border", &rows);
+    assert!(e.contains("arena.txt:6:1: row 6, column 1: the border must be solid wall"), "{e}");
+    assert!(e.contains("fix: change this tile to #"), "{e}");
+
+    // long row
+    let mut rows = room(&mid_ok);
+    rows[2] = "#.........S#.";
+    let e = map_error("long", &rows);
+    assert!(e.contains("arena.txt:3:14: row 3 is 13 columns wide, expected 12"), "{e}");
+    assert!(e.contains("fix: remove 1 tile(s) from the end of row 3"), "{e}");
+
+    // a second player start is pointed at, and the first is named
+    let mut rows = room(&mid_ok);
+    rows[4] = "#....P.....#";
+    let e = map_error("players", &rows);
+    assert!(e.contains("arena.txt:5:6: the map needs exactly one 'P'"), "{e}");
+    assert!(e.contains("the first is at row 2, column 2"), "{e}");
+
+    // no player at all: whole-file error
+    let mut rows = room(&mid_ok);
+    rows[1] = "#......S...#";
+    let e = map_error("noplayer", &rows);
+    assert!(e.contains("arena.txt: the map needs exactly one 'P' (player start), found 0"), "{e}");
+    assert!(e.contains("fix: put a 'P'"), "{e}");
+
+    // a spawn walled off from the player
+    let mut rows = room(&mid_ok);
+    rows[6] = "#####......#";
+    rows[7] = "#...#......#";
+    rows[8] = "#.S.#......#";
+    rows[9] = "#####......#";
+    let e = map_error("walled", &rows);
+    assert!(e.contains("arena.txt:9:3: the spawn at row 9, column 3 cannot be reached"), "{e}");
+    assert!(e.contains("fix: open a path"), "{e}");
+
+    // too few rows
+    let e = map_error("few", &[WALL, "#P.......S.#", "#........S.#", WALL]);
+    assert!(e.contains("arena.txt: map must have 12..200 rows (has 4)"), "{e}");
+    assert!(e.contains("fix: add 8 more row(s)"), "{e}");
+}
+
+#[test]
+fn an_empty_or_missing_map_file_names_the_file() {
+    let dir = scratch("emptymap");
+    let path = dir.join("empty.txt");
+    std::fs::write(&path, "\n\n").unwrap();
+    let out = arena(&["--headless", "--map", s(&path)]);
+    assert_eq!(out.status.code(), Some(64));
+    let err = text(&out.stderr);
+    assert!(err.contains("empty.txt: map file is empty") && err.contains("fix: write the arena as rows"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hello_has_the_same_command_line_as_the_games() {
+    let dir = scratch("hello");
+    let (shot, report, dump) = (dir.join("hello.png"), dir.join("r.json"), dir.join("d.json"));
+    let out = Command::new(env!("CARGO_BIN_EXE_prism_hello"))
+        .args(["--headless", "--frames", "60", "--shot", "59", s(&shot), "--report", s(&report)])
+        .args(["--dump-state", s(&dump), "--verify-determinism"])
+        .output()
+        .expect("cannot start prism_hello");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("[hello] 60 frames"), "{}", text(&out.stdout));
+    assert!(prism::image::Image::load_png(&shot).is_ok());
+    let json = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(validate(&json), Ok(()), "{json}");
+    assert!(json.contains("\"game\": \"prism_hello\"") && json.contains("\"deterministic\": true"), "{json}");
+    let world = std::fs::read_to_string(&dump).unwrap();
+    assert_eq!(validate(&world), Ok(()), "{world}");
+    assert!(world.contains("\"CameraTarget\"") && world.contains("\"entity_count\": 2"), "{world}");
+
+    let bad = Command::new(env!("CARGO_BIN_EXE_prism_hello")).arg("--frmes").output().unwrap();
+    assert_eq!(bad.status.code(), Some(64));
+    assert!(text(&bad.stderr).contains("did you mean '--frames'?"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

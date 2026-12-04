@@ -28,7 +28,7 @@ use prism::prelude::*;
 
 use data::{
     ArenaMap, Behavior, ENEMIES, ENEMY_TYPES, EnemyDef, FlowField, PICKUP_KINDS, PICKUPS, PickupKind, TILE, Tuning,
-    default_map_rows, layer, load_map_file, parse_map, plan_wave_into,
+    default_map_rows, layer, load_map, parse_map, parse_map_in, plan_wave_into,
 };
 
 // ───────────────────────────── components ─────────────────────────────
@@ -1752,8 +1752,9 @@ impl Game for Arena {
 
     fn add_options(cli: &mut GameCli<ArenaOptions>) {
         cli.custom("--map", 1, "FILE", "load a custom arena ('#' wall, '.' floor, 'P' start, 'S' spawn)", |o, a| {
-            let rows = load_map_file(&a[0])?;
-            parse_map(&rows)?; // validate now, so a bad map is a usage error rather than a mid-run failure
+            let rows = load_map(&a[0]).map_err(|e| e.to_string())?;
+            // validate now, so a bad map is a usage error rather than a mid-run failure
+            parse_map_in(&a[0], &rows).map_err(|e| e.to_string())?;
             o.map_rows = rows;
             Ok(())
         });

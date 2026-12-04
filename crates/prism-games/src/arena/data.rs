@@ -9,6 +9,7 @@
 
 use std::fs;
 
+use prism::diag::{ParseError, column_of};
 use prism::prelude::*;
 
 pub const TILE: f32 = 32.0;
@@ -381,17 +382,37 @@ pub fn default_map_rows() -> Vec<String> {
 /// hand-written map fails loudly instead of misbehaving mid-game.
 ///
 /// # Errors
-/// A human-readable description of the first problem found.
+/// A human-readable description of the first problem found (message only; see [`parse_map_in`] for the
+/// located form with a suggested fix).
 pub fn parse_map<S: AsRef<str>>(rows: &[S]) -> Result<ArenaMap, String> {
+    parse_map_in("map", rows).map_err(|e| e.message)
+}
+
+/// Like [`parse_map`], but the error carries `file`, the row and column of the problem and a suggested fix.
+///
+/// # Errors
+/// The first problem found, as a [`ParseError`] (`file:row:column: message` and a `fix:` line).
+pub fn parse_map_in<S: AsRef<str>>(file: &str, rows: &[S]) -> Result<ArenaMap, ParseError> {
     const MIN: usize = 12;
     const MAX: usize = 200;
     let nrows = rows.len();
     if !(MIN..=MAX).contains(&nrows) {
-        return Err(format!("map must have {MIN}..{MAX} rows (has {nrows})"));
+        let fix = if nrows < MIN {
+            format!("add {} more row(s); the border rows are solid '#' walls", MIN - nrows)
+        } else {
+            format!("remove {} row(s)", nrows - MAX)
+        };
+        return Err(ParseError::whole(file, format!("map must have {MIN}..{MAX} rows (has {nrows})"), fix));
     }
     let cols = rows[0].as_ref().len();
     if !(MIN..=MAX).contains(&cols) {
-        return Err(format!("map must be {MIN}..{MAX} columns wide (row 1 has {cols})"));
+        return Err(ParseError::new(
+            file,
+            1,
+            0,
+            format!("map must be {MIN}..{MAX} columns wide (row 1 has {cols})"),
+            "make the first row 12 to 200 characters wide; every other row must match it",
+        ));
     }
 
     let mut m = ArenaMap {
@@ -401,25 +422,56 @@ pub fn parse_map<S: AsRef<str>>(rows: &[S]) -> Result<ArenaMap, String> {
         ..ArenaMap::default()
     };
     let (mut players, mut px, mut py) = (0, 0, 0);
-    for (y, row) in rows.iter().enumerate() {
-        let row = row.as_ref().as_bytes();
+    let mut extra_player: Option<(usize, usize)> = None;
+    for (y, row_text) in rows.iter().enumerate() {
+        let row_text = row_text.as_ref();
+        let row = row_text.as_bytes();
         if row.len() != cols {
-            return Err(format!("row {} is {} columns wide, expected {cols}", y + 1, row.len()));
+            let fix = if row.len() < cols {
+                format!("add {} more tile(s) to the end of row {}", cols - row.len(), y + 1)
+            } else {
+                format!("remove {} tile(s) from the end of row {}", row.len() - cols, y + 1)
+            };
+            return Err(ParseError::new(
+                file,
+                y + 1,
+                column_of(row_text, row.len()),
+                format!("row {} is {} columns wide, expected {cols}", y + 1, row.len()),
+                fix,
+            ));
         }
         for (x, &c) in row.iter().enumerate() {
             let where_ = format!("row {}, column {}", y + 1, x + 1);
+            let at = column_of(row_text, x);
             if !matches!(c, b'#' | b'.' | b'P' | b'S') {
-                return Err(format!("{where_}: unknown tile '{}' (use # . P S)", c as char));
+                let shown = row_text[x..].chars().next().unwrap_or(c as char);
+                return Err(ParseError::new(
+                    file,
+                    y + 1,
+                    at,
+                    format!("{where_}: unknown tile '{shown}' (use # . P S)"),
+                    "use # for wall, . for floor, P for the player start and S for an enemy spawn",
+                ));
             }
             let border = x == 0 || y == 0 || x == cols - 1 || y == nrows - 1;
             if border && c != b'#' {
-                return Err(format!("{where_}: the border must be solid wall so nothing can leave the arena"));
+                return Err(ParseError::new(
+                    file,
+                    y + 1,
+                    at,
+                    format!("{where_}: the border must be solid wall so nothing can leave the arena"),
+                    "change this tile to #",
+                ));
             }
             let centre = vec2((x as f32 + 0.5) * TILE, (y as f32 + 0.5) * TILE);
             if c == b'P' {
                 players += 1;
-                px = x;
-                py = y;
+                if players == 1 {
+                    px = x;
+                    py = y;
+                } else if extra_player.is_none() {
+                    extra_player = Some((x, y));
+                }
                 m.player = centre;
             } else if c == b'S' {
                 m.spawns.push(centre);
@@ -427,10 +479,24 @@ pub fn parse_map<S: AsRef<str>>(rows: &[S]) -> Result<ArenaMap, String> {
         }
     }
     if players != 1 {
-        return Err(format!("the map needs exactly one 'P' (player start), found {players}"));
+        let message = format!("the map needs exactly one 'P' (player start), found {players}");
+        return Err(match extra_player {
+            Some((x, y)) => ParseError::new(
+                file,
+                y + 1,
+                column_of(rows[y].as_ref(), x),
+                message,
+                format!("keep one 'P' (the first is at row {}, column {}) and change this one to '.'", py + 1, px + 1),
+            ),
+            None => ParseError::whole(file, message, "put a 'P' on a floor tile where the player should start"),
+        });
     }
     if m.spawns.len() < 2 {
-        return Err(format!("the map needs at least two 'S' (enemy spawn) tiles, found {}", m.spawns.len()));
+        return Err(ParseError::whole(
+            file,
+            format!("the map needs at least two 'S' (enemy spawn) tiles, found {}", m.spawns.len()),
+            "put 'S' on two or more floor tiles away from the player start",
+        ));
     }
 
     // Every spawn must be reachable from the player's start, or its enemies would be stuck behind
@@ -456,10 +522,12 @@ pub fn parse_map<S: AsRef<str>>(rows: &[S]) -> Result<ArenaMap, String> {
     for (y, row) in bytes.iter().enumerate() {
         for (x, &c) in row.iter().enumerate() {
             if c == b'S' && !seen[y * cols + x] {
-                return Err(format!(
-                    "the spawn at row {}, column {} cannot be reached from the player start",
+                return Err(ParseError::new(
+                    file,
                     y + 1,
-                    x + 1
+                    column_of(rows[y].as_ref(), x),
+                    format!("the spawn at row {}, column {} cannot be reached from the player start", y + 1, x + 1),
+                    "open a path of '.' tiles from the player start to it, or move the spawn out of the walled-off area",
                 ));
             }
         }
@@ -470,16 +538,35 @@ pub fn parse_map<S: AsRef<str>>(rows: &[S]) -> Result<ArenaMap, String> {
 /// Reads a map file into rows (`\r\n` tolerated, trailing blank lines ignored).
 ///
 /// # Errors
-/// If the file cannot be read or has no rows.
+/// If the file cannot be read or has no rows (message only; see [`load_map`]).
+#[allow(dead_code)] // the command line uses the located `load_map`; kept for callers that want a plain message
 pub fn load_map_file(path: &str) -> Result<Vec<String>, String> {
-    let bytes = fs::read(path).map_err(|_| format!("cannot open map file '{path}'"))?;
+    load_map(path).map_err(|e| e.message)
+}
+
+/// Like [`load_map_file`], with the file name and a suggested fix in the error.
+///
+/// # Errors
+/// If the file cannot be read or has no rows.
+pub fn load_map(path: &str) -> Result<Vec<String>, ParseError> {
+    let bytes = fs::read(path).map_err(|e| {
+        ParseError::whole(
+            path,
+            format!("cannot open map file ({e})"),
+            "check the path given to --map and that the file is readable",
+        )
+    })?;
     let text = String::from_utf8_lossy(&bytes);
     let mut rows: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
     while rows.last().is_some_and(String::is_empty) {
         rows.pop();
     }
     if rows.is_empty() {
-        return Err(format!("map file '{path}' is empty"));
+        return Err(ParseError::whole(
+            path,
+            "map file is empty",
+            "write the arena as rows of # . P S characters, for example the one in maps/crossroads.txt",
+        ));
     }
     Ok(rows)
 }
