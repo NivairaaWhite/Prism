@@ -29,7 +29,7 @@ of both games, including death and retry).
 the RNG state, the physics state (contact history and trigger pairs in sorted order), the tilemaps and the
 fixed-step counter. Games add their own state with `world.track::<T>(hash_fn)` and `Scene::on_hash`.
 
-```rust
+```rust,ignore
 engine.world.track::<Health>(|h, v| h.add_i32(v.hp));
 ```
 

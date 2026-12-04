@@ -10,7 +10,7 @@ This is the Rust port of Prism v0.4.1 (C++20). It is not a rough translation: th
 about 10,000 frames of both games), so replays, tests and bug reports carry over. What changed, what was
 removed and what was fixed is in [`docs/MIGRATION.md`](docs/MIGRATION.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
-```
+```text
 crates/prism/          the engine library (`unsafe` is confined to `ecs.rs` and `simd.rs`; the rest is `#![deny(unsafe_code)]`)
 crates/prism-games/    prism_demo (platformer), prism_arena (shooter), prism_hello, prism_bench, golden tests
 docs/                  DETERMINISM.md (the contract), RENDERING.md, MIGRATION.md, ROADMAP_STATUS.md
@@ -105,7 +105,7 @@ certificate and is deliberately not part of this project.
 
 ## Hello, Prism
 
-```rust
+```rust,no_run
 use prism::prelude::*;
 
 struct Hello { player: Entity }
@@ -199,7 +199,7 @@ clips), `ParticleSystem`, `Camera2D` (smooth follow, bounds, trauma shake), acti
 Copy `crates/prism-games/src/arena/` (data-driven) or `src/demo/`, plus the one-line `src/bin/prism_arena.rs`. A game is a `Game` impl plus scenes;
 the harness gives it every flag above, headless runs and the determinism check:
 
-```rust
+```rust,ignore
 use prism::harness::{CommonOptions, Game};
 use prism::prelude::*;
 
