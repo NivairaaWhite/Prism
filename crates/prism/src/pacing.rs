@@ -136,13 +136,34 @@ mod tests {
         assert_eq!(Pacer::new(1e9).period(), Duration::from_millis(1));
     }
 
+    /// `wait` really blocks. The assertion is about *total* time, not about one call, because one call is at the
+    /// mercy of the OS scheduler: if `thread::sleep` overshoots (Windows and macOS CI runners overshoot by 1 to 2 ms
+    /// or more), the pacer rightly keeps its rhythm and the next wait is shorter. What can never happen, on any
+    /// machine, is a wait returning before its deadline, and every deadline is at least one period after the one
+    /// before it, so `N` waits take at least `N` periods. The upper bound only catches a wait that hangs.
     #[test]
-    fn wait_really_waits_about_one_period() {
-        let mut p = pacer(200.0, 250); // 5 ms
-        p.wait(); // arms the schedule (returns after one period)
-        let t = Instant::now();
+    fn waiting_n_times_takes_at_least_n_periods() {
+        const N: u32 = 10;
+        let mut p = pacer(200.0, 250); // 5 ms period
+        let period = p.period();
+        let start = Instant::now();
+        for _ in 0..N {
+            p.wait();
+        }
+        let total = start.elapsed();
+        assert!(total >= period * N, "{N} waits took {total:?}, less than {N} periods ({:?})", period * N);
+        assert!(total < period * N + Duration::from_secs(5), "{N} waits took {total:?}: a wait hung");
+    }
+
+    /// The same guarantee when the schedule is thrown off: a long stall followed by waits never returns early either.
+    #[test]
+    fn a_stall_never_makes_a_wait_return_before_its_deadline() {
+        let mut p = pacer(200.0, 0);
         p.wait();
-        let waited = t.elapsed();
-        assert!(waited >= Duration::from_millis(4) && waited < Duration::from_millis(50), "{waited:?}");
+        std::thread::sleep(Duration::from_millis(30)); // six periods late: the schedule resets
+        let before = Instant::now();
+        p.wait();
+        let waited = before.elapsed();
+        assert!(waited >= p.period(), "a reset schedule waits a full period from now, waited {waited:?}");
     }
 }
