@@ -11,7 +11,7 @@ about 10,000 frames of both games), so replays, tests and bug reports carry over
 removed and what was fixed is in [`docs/MIGRATION.md`](docs/MIGRATION.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ```text
-crates/prism/          the engine library (`unsafe` is confined to `ecs.rs` and `simd.rs`; the rest is `#![deny(unsafe_code)]`)
+crates/prism/          the engine library (`unsafe` is confined to `ecs.rs`; the rest is `#![deny(unsafe_code)]`)
 crates/prism-games/    prism_demo (platformer), prism_arena (shooter), prism_hello, prism_bench, golden tests
 docs/                  DETERMINISM.md (the contract), RENDERING.md, MIGRATION.md, ROADMAP_STATUS.md
 scripts/               update_goldens.sh
@@ -276,9 +276,9 @@ Same 2-core sandbox, C++ (`g++ -O2`) and Rust (release, thin LTO) built and run 
 **Read this with care:** the sandbox is noisy (successive runs of the *same* binary moved by 20 to 40%, and a
 second C++ run gave 1.35 ms / 20 ms for the physics rows), so only differences of about 1.5x or more mean anything.
 What holds across runs: physics and the engine frame are as fast or faster in Rust. The initial v0.5.0 baseline
-in `bench/baseline_v0.5.0_sandbox.txt` used scalar rasteriser code (1.2 to 1.6x slower at 720p+); SSE2/NEON
-SIMD kernels (`crates/prism/src/simd.rs`, behind a bit-identical scalar fallback) have since been added for the
-hot blend loops (`over_row`, `fill_span` alpha blend, additive row blend).
+in `bench/baseline_v0.5.0_sandbox.txt` used scalar rasteriser code (1.2 to 1.6x slower at 720p+). SSE2/NEON SIMD
+kernels were tried and removed: they gained 1.1 to 1.3x, under the 1.3x gate, and needed `unsafe` outside `ecs.rs`
+(see `docs/RENDERING.md` and `bench/SIMD_AB_linux_sandbox.txt`).
 
 ## Verified, and not verified
 

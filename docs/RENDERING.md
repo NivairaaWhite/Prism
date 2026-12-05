@@ -46,9 +46,9 @@ In a game, set `Transform::rotation` and `Sprite::blend`; the engine does the re
 * Draw calls are recorded as commands, binned into 16 horizontal bands and rasterised by the job system, so the
   picture is identical for any thread count. With the `parallel` feature the bands run on a dedicated rayon pool;
   without it they run in order on the calling thread. Same pixels either way.
-* The hot blend loops (`over_row`, `fill_span` alpha blend, additive row blend) use SIMD kernels in `simd.rs`
-  (SSE2 on x86-64, NEON on AArch64) with a bit-identical scalar fallback. Output is identical: the renderer test
-  replays command scripts recorded from the C++ engine and compares every pixel.
+* The hot blend loops (`over_row`, `fill_span`) are plain scalar loops over packed two-lane integers, written so
+  the compiler can vectorise them. There is no hand-written SIMD and no `unsafe` in the renderer. The renderer
+  test replays command scripts recorded from the C++ engine and compares every pixel.
 * **Frame skipping:** if a frame's command list (and clear colour, size, textures) hashes the same as the last drawn
   frame, nothing is rasterised and the previous pixels are re-presented (`stats().skipped_unchanged`). Static menus
   and pause screens cost almost nothing.
@@ -122,15 +122,14 @@ the `[Prism] quality level N` lines on stderr.
   `scripts/measure.sh`: the static `prism_hello` scene costs **1.7 to 1.8 % of one core** (1.4 % with the spin off),
   14.8 MB peak memory (Linux, Xvfb; the proposed target is 2 %).
 
-## SIMD (decision pending)
+## SIMD (tried and removed)
 
-`simd.rs` has SSE2 and NEON kernels behind a bit-identical scalar fallback, the only `unsafe` outside `ecs.rs`
-(roadmap decision #2 asked for approval first; it has not been given). It is bit-identical (kernel tests, every thread
-count, reference tests and goldens) but misses the roadmap's speed gate: scalar / SIMD time in a same-machine
-alternating A/B is **1.22 to 1.33x** for sprites at 720p and **1.12 to 1.19x** for alpha fills (gate: 1.3x on both),
-1.4x at 640x360. The scalar reference is already a packed two-lane integer loop, which is why SSE2 adds little.
-Raw numbers: `bench/SIMD_AB_linux_sandbox.txt`. The NEON path has never been compiled or run. Nothing was removed;
-the code stays until you decide.
+Hand-written SSE2 and NEON kernels were added and measured. They were bit-identical, but scalar / SIMD time in a
+same-machine alternating A/B was **1.22 to 1.33x** for sprites at 720p and **1.12 to 1.19x** for alpha fills (gate:
+1.3x on both), because the scalar reference is already a packed two-lane integer loop. They needed `unsafe` outside
+`ecs.rs`, so by the owner's decision (Dec 2026) they were removed: the core stays safe and deterministic. The raw
+numbers are kept in `bench/SIMD_AB_linux_sandbox.txt`. If speed on the tier L machine ever demands it, the way back is
+either `std::simd` once it is stable or a GPU backend, not `unsafe` intrinsics.
 
 ## Low-end approximation
 

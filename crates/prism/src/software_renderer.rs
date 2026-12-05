@@ -17,7 +17,6 @@ use crate::hash::StateHasher;
 use crate::image::Image;
 use crate::jobs::JobSystem;
 use crate::renderer::{RenderStats, Renderer, SpriteInstance};
-use crate::simd;
 use crate::types::{Color, IRect, Rect, TextureId, Vec2, clampf};
 use crate::{fmath as fm, types::BlendMode};
 
@@ -151,19 +150,19 @@ fn blend_px<const MODE: u8>(d: &mut u32, s: u32) {
 /// Solid fill of one row span with the premultiplied colour `pc`.
 fn fill_span(d: &mut [u32], pc: u32, mode: u8) {
     match mode {
-        BLEND_ALPHA => simd::fill_span_alpha(d, pc),
+        BLEND_ALPHA => match alpha_of(pc) {
+            255 => d.fill(pc),
+            0 => {}
+            a => {
+                let ia = 255 - a;
+                for p in d {
+                    *p = mul_lanes(*p, ia).wrapping_add(pc);
+                }
+            }
+        },
         BLEND_ADDITIVE => {
-            // Additive: (d + s) | ALPHA_MASK, saturating per byte.
-            // Reuse simd helper by treating the dst slice and a repeated-src slice.
-            // For fill (uniform src) we iterate with a small stack buffer to avoid alloc.
-            let mut i = 0;
-            let n = d.len();
-            const BUF: usize = 64;
-            let src_buf = [pc; BUF];
-            while i < n {
-                let chunk = (n - i).min(BUF);
-                simd::add_row(&mut d[i..i + chunk], &src_buf[..chunk]);
-                i += chunk;
+            for p in d {
+                *p = add_sat(*p, pc) | ALPHA_MASK;
             }
         }
         _ => {
@@ -175,9 +174,14 @@ fn fill_span(d: &mut [u32], pc: u32, mode: u8) {
 }
 
 /// `over` for a row of premultiplied source pixels (transparent ones are skipped, opaque copied).
-/// Dispatches to SIMD (SSE2 on x86-64, NEON on AArch64) or scalar fallback.
 fn over_row(d: &mut [u32], s: &[u32]) {
-    simd::over_row(d, s);
+    for (d, &p) in d.iter_mut().zip(s) {
+        match alpha_of(p) {
+            0 => {}
+            255 => *d = p,
+            _ => *d = over(p, *d),
+        }
+    }
 }
 
 // ───────────────────────────── private types ─────────────────────────────
@@ -1081,6 +1085,88 @@ mod tests {
     fn add_sat_saturates_each_lane() {
         let got = add_sat(pack(200, 10, 255, 0), pack(100, 20, 1, 7));
         assert_eq!(got, pack(255, 30, 255, 7));
+    }
+
+    /// Per-channel oracle for premultiplied `over`, written from the definition with `div255` on each byte and
+    /// none of the packed-lane tricks the kernels use: `d * (255 - a) / 255 + s`.
+    fn over_oracle(s: u32, d: u32) -> u32 {
+        let a = alpha_of(s);
+        let ch = |shift: u32| div255(((d >> shift) & 0xFF) * (255 - a)) + ((s >> shift) & 0xFF);
+        pack(ch(SHIFT_R), ch(SHIFT_G), ch(SHIFT_B), ch(SHIFT_A))
+    }
+
+    /// A properly premultiplied pixel of the given alpha (every channel at most alpha).
+    fn premultiplied(a: u32) -> u32 {
+        pack(div255(((a * 2) % 255) * a), div255(((a * 3 + 7) % 255) * a), div255(((a * 5 + 13) % 255) * a), a)
+    }
+
+    #[test]
+    fn over_row_matches_the_per_channel_definition_at_every_alpha() {
+        let dsts = [0xFF00_00FF, 0x8080_8080, 0x00FF_FFFF, 0x0000_00FF, 0x4030_2060, 0xFFFF_FFFF, 0];
+        for dst in dsts {
+            for a in 0..=255 {
+                let s = premultiplied(a);
+                for len in [1usize, 4, 7, 33] {
+                    let src = vec![s; len];
+                    let mut got = vec![dst; len];
+                    over_row(&mut got, &src);
+                    let want = match a {
+                        0 => dst,
+                        255 => s,
+                        _ => over_oracle(s, dst),
+                    };
+                    assert_eq!(got, vec![want; len], "alpha {a}, dst {dst:#010x}, len {len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn over_row_handles_mixed_rows_pixel_by_pixel() {
+        let dst: Vec<u32> = (0..257u32).map(|i| i.wrapping_mul(0x0101_0193) | 0x0100_0000).collect();
+        let src: Vec<u32> = (0..257u32).map(|i| premultiplied((i * 7) % 256)).collect();
+        let mut got = dst.clone();
+        over_row(&mut got, &src);
+        for i in 0..dst.len() {
+            let a = alpha_of(src[i]);
+            let want = match a {
+                0 => dst[i],
+                255 => src[i],
+                _ => over_oracle(src[i], dst[i]),
+            };
+            assert_eq!(got[i], want, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn fill_span_alpha_matches_the_per_channel_definition_at_every_alpha() {
+        let dst = 0xFFC0_8040;
+        for a in 0..=255 {
+            let pc = premul_color(0xC0, 0x80, 0x40, a as u8);
+            for len in [1usize, 4, 7, 16] {
+                let mut got = vec![dst; len];
+                fill_span(&mut got, pc, BLEND_ALPHA);
+                let want = match a {
+                    0 => dst,
+                    255 => pc,
+                    _ => over_oracle(pc, dst),
+                };
+                assert_eq!(got, vec![want; len], "alpha {a}, len {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn fill_span_additive_saturates_and_keeps_the_frame_opaque() {
+        let pairs =
+            [(0x0000_0000, 0xFFFF_FFFF), (0x8080_80FF, 0x8080_80FF), (0x0102_037F, 0xFEFD_FC80), (u32::MAX, u32::MAX)];
+        for (d, s) in pairs {
+            let mut got = vec![d; 9];
+            fill_span(&mut got, s, BLEND_ADDITIVE);
+            let ch = |shift: u32| (((d >> shift) & 0xFF) + ((s >> shift) & 0xFF)).min(255);
+            let want = pack(ch(SHIFT_R), ch(SHIFT_G), ch(SHIFT_B), 255);
+            assert_eq!(got, vec![want; 9], "d {d:#010x} s {s:#010x}");
+        }
     }
 
     fn solid(r: &mut SoftwareRenderer) -> Image {

@@ -4,6 +4,16 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
 
 ## [Unreleased]
 
+**Removed**
+- The SIMD pixel kernels (`simd.rs`, SSE2/NEON). They missed the 1.3x speed gate (1.1 to 1.3x measured) and were the
+  only `unsafe` outside `ecs.rs`. The rasteriser's scalar kernels are the only path again; output and all golden
+  hashes are unchanged. Tests that compared SIMD with scalar are replaced by tests against a per-channel definition
+  of `over`, alpha fill and additive fill.
+
+**Fixed**
+- `pacing::tests::wait_really_waits_about_one_period` failed on Windows and macOS runners (it assumed the first
+  `wait()` returns exactly on time). Replaced by tests of total wait time that hold under any timer jitter.
+
 **Added**
 - Agent interface (M4): `--report PATH` (JSON outcome of a run), `--input FILE` (scripted key events),
   `--dump-state PATH [--dump-at FRAME]` (readable world snapshot via the opt-in `Dump` trait and `Scene::on_dump`),
@@ -13,10 +23,6 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
 - Allocation-free steady state (M3): zero heap allocations per frame in hello, demo and arena at one render thread;
   flat reusable broadphase grid; broadphase search on the job system (hashes equal at 1, 2 and 8 threads);
   opt-in `PhysicsConfig::sleeping` (off by default, own goldens); `Engine::set_thread_count`.
-- SIMD pixel kernels (`crates/prism/src/simd.rs`): SSE2 on x86-64 and NEON on AArch64 for
-  the three hot rasteriser loops (`over_row`, `fill_span` alpha blend, additive row blend),
-  with scalar fallback on all other targets. Output is bit-identical to the scalar path at
-  every thread count; verified by `simd::tests` and `rasteriser_matches_the_cpp_reference_at_every_thread_count`.
 
 ## 0.5.0 - Rust
 

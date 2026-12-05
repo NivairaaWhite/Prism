@@ -30,11 +30,6 @@ pub mod physics;
 pub mod quality;
 pub mod renderer;
 pub mod script;
-/// SIMD-accelerated pixel kernels for the software rasteriser. All `unsafe` is
-/// confined to the platform-specific intrinsic calls; the public dispatch functions
-/// are safe wrappers that always produce the same bits as the scalar fallback.
-#[allow(unsafe_code)]
-pub(crate) mod simd;
 pub mod software_renderer;
 pub mod stats;
 pub mod tilemap;

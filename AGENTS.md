@@ -139,7 +139,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 5. Do not change the numbers in `crates/prism-games/tests/golden/runs.txt` to make a test pass. A changed golden
    is either an intended gameplay change (re-record with `scripts/update_goldens.sh` and say why in the commit)
    or a determinism bug.
-6. `unsafe` exists only in `crates/prism/src/ecs.rs` and `simd.rs`. Do not add it elsewhere. Do not add
+6. `unsafe` exists only in `crates/prism/src/ecs.rs`. Do not add it elsewhere. Do not add
    dependencies without asking.
 
 ## Things that surprise people

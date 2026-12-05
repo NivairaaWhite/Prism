@@ -13,7 +13,7 @@ GitHub Actions.
 | 0 | CI matrix, cross-platform trace compare | Written (`.github/workflows/ci.yml`), **not executed** |
 | 1 | Batched sprites, rotation, blend modes | Done, verified |
 | 1 | Software rasteriser: premultiplied, banded threads, frame skip, render scale | Done, verified (pixel-identical to C++, bit-identical at 1 to 16 threads) |
-| 1 | SIMD kernels (SSE2/NEON) | Done. SSE2 on x86-64 (verified), NEON on AArch64, scalar fallback elsewhere; output bit-identical to scalar path at all thread counts. Hot paths: `over_row`, `fill_span` (alpha blend), additive blend row. |
+| 1 | SIMD kernels (SSE2/NEON) | **Removed by owner decision (Dec 2026).** Missed the 1.3x gate and needed `unsafe`. Scalar kernels only; goldens unchanged. |
 | 1 | GPU backend | **Dropped in the port** (C++ GL backend only ever ran on llvmpipe). A `wgpu` backend behind `Renderer` is the way back |
 | 1 | Atlas packer, Animator origin offset, quality ladder | Done, verified |
 | 2 | Deterministic job system | Done (rasteriser and the physics broadphase) |
