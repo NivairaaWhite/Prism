@@ -5,6 +5,14 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
 ## [Unreleased]
 
 **Added**
+- Agent interface (M4): `--report PATH` (JSON outcome of a run), `--input FILE` (scripted key events),
+  `--dump-state PATH [--dump-at FRAME]` (readable world snapshot via the opt-in `Dump` trait and `Scene::on_dump`),
+  `AGENTS.md` and `llms.txt`. New modules `diag`, `json`, `script`, `dump`. Errors from the command line, input
+  scripts and arena maps say file, line, column and how to fix; unknown options suggest the closest one.
+  Documentation examples are doc-tests. `prism_hello` has the same command line as the games.
+- Allocation-free steady state (M3): zero heap allocations per frame in hello, demo and arena at one render thread;
+  flat reusable broadphase grid; broadphase search on the job system (hashes equal at 1, 2 and 8 threads);
+  opt-in `PhysicsConfig::sleeping` (off by default, own goldens); `Engine::set_thread_count`.
 - SIMD pixel kernels (`crates/prism/src/simd.rs`): SSE2 on x86-64 and NEON on AArch64 for
   the three hot rasteriser loops (`over_row`, `fill_span` alpha blend, additive row blend),
   with scalar fallback on all other targets. Output is bit-identical to the scalar path at
