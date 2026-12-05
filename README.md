@@ -288,8 +288,7 @@ window backend under Xvfb (opens, draws, polls, presents).
 
 **Not verified** (no such machine): the declared minimum Rust version 1.88 (every dependency in `Cargo.lock` declares an MSRV of at most 1.88, and the CI has a job for it, but I could only run 1.97 here), Windows, macOS, ARM64 (the CI workflow covers them but has not run), a real
 monitor and real keyboard/mouse/touchpad input on any OS, high-DPI scaling, multi-monitor behaviour. Not ported by design: the
-SDL2 window backend, the OpenGL/GLES backend, SDL_Renderer (see `docs/MIGRATION.md`). The original archive shipped no
-licence file, so none is claimed here; add one before publishing.
+SDL2 window backend, the OpenGL/GLES backend, SDL_Renderer (see `docs/MIGRATION.md`). Licence: MIT (see `LICENSE`).
 
 ## Not included (yet)
 

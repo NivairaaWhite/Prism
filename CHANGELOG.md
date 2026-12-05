@@ -15,6 +15,7 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
   `wait()` returns exactly on time). Replaced by tests of total wait time that hold under any timer jitter.
 
 **Added**
+- MIT licence (`LICENSE`, `license = "MIT"` in the manifests).
 - Agent interface (M4): `--report PATH` (JSON outcome of a run), `--input FILE` (scripted key events),
   `--dump-state PATH [--dump-at FRAME]` (readable world snapshot via the opt-in `Dump` trait and `Scene::on_dump`),
   `AGENTS.md` and `llms.txt`. New modules `diag`, `json`, `script`, `dump`. Errors from the command line, input
