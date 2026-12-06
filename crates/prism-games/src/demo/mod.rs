@@ -382,24 +382,8 @@ impl PlatformerScene {
     }
 }
 
-impl Dump for Coin {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object().end_object();
-    }
-}
-
-impl Dump for MovingPlatform {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        w.field_vec2("center", self.center.x, self.center.y).field_vec2(
-            "amplitude",
-            self.amplitude.x,
-            self.amplitude.y,
-        );
-        w.field_f32("period", self.period).field_f32("phase", self.phase);
-        w.end_object();
-    }
-}
+impl_dump!(Coin {});
+impl_dump!(MovingPlatform { vec2 center, vec2 amplitude, f32 period, f32 phase });
 
 impl Scene for PlatformerScene {
     fn on_dump(&self, _: &Engine, w: &mut JsonWriter) {

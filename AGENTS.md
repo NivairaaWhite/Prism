@@ -161,6 +161,11 @@ for _ in 0..120 {
 assert!(e.world.get::<RigidBody>(b).unwrap().on_ground);
 ```
 
+**Show a component in dumps.** A component of plain fields needs one line, `impl_dump!(Health { i64 hp, f32 regen });`
+(kinds `f32`, `bool`, `i64`, `u64`, `usize`, `vec2`; `f32 regen => "regen_per_s"` renames a field), then
+`engine.dump.register::<Health>("Health")` in `Game::register_dump`. A component with enums or nested data implements
+`Dump` by hand.
+
 **Changing an example game.** Besides the goldens, two test files pin the example scenes:
 `crates/prism-games/tests/agent_tools.rs` checks facts about the `prism_hello` dump (for example its entity count) and
 `crates/prism-games/tests/alloc_free.rs` requires zero heap allocations per frame in hello, demo and arena. If you add

@@ -106,6 +106,32 @@ impl DumpRegistry {
     }
 }
 
+/// Implements [`Dump`] for a struct from a list of `kind field` pairs, in the order they should appear:
+/// `impl_dump!(Health { i64 hp, f32 regen });`. Kinds: `f32`, `bool`, `i64` and `u64` (any integer that converts
+/// losslessly), `usize`, `vec2`. `kind field => "name"` shows the field under another name. Components that need more
+/// (enums, nested objects) implement [`Dump`] by hand.
+#[macro_export]
+macro_rules! impl_dump {
+    ($ty:ty { $($kind:ident $field:ident $(=> $name:literal)?),* $(,)? }) => {
+        impl $crate::dump::Dump for $ty {
+            #[allow(unused_variables)]
+            fn dump(&self, w: &mut $crate::json::JsonWriter) {
+                w.begin_object();
+                $($crate::impl_dump!(@field w, self.$field, $kind, $crate::impl_dump!(@key $field $($name)?));)*
+                w.end_object();
+            }
+        }
+    };
+    (@key $field:ident) => { stringify!($field) };
+    (@key $field:ident $name:literal) => { $name };
+    (@field $w:ident, $v:expr, f32, $k:expr) => { $w.field_f32($k, $v); };
+    (@field $w:ident, $v:expr, bool, $k:expr) => { $w.field_bool($k, $v); };
+    (@field $w:ident, $v:expr, i64, $k:expr) => { $w.field_i64($k, i64::from($v)); };
+    (@field $w:ident, $v:expr, u64, $k:expr) => { $w.field_u64($k, u64::from($v)); };
+    (@field $w:ident, $v:expr, usize, $k:expr) => { $w.field_u64($k, $v as u64); };
+    (@field $w:ident, $v:expr, vec2, $k:expr) => { $w.field_vec2($k, $v.x, $v.y); };
+}
+
 fn vec2(w: &mut JsonWriter, key: &str, v: Vec2) {
     w.field_vec2(key, v.x, v.y);
 }
@@ -123,25 +149,6 @@ fn entity_ref(w: &mut JsonWriter, key: &str, e: Entity) {
             .end_object();
     } else {
         w.key(key).null();
-    }
-}
-
-impl Dump for Transform {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        vec2(w, "position", self.position);
-        w.field_f32("rotation", self.rotation);
-        vec2(w, "scale", self.scale);
-        w.end_object();
-    }
-}
-
-impl Dump for Velocity {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        vec2(w, "linear", self.linear);
-        w.field_f32("angular", self.angular);
-        w.end_object();
     }
 }
 
@@ -206,36 +213,12 @@ impl Dump for Sprite {
     }
 }
 
-impl Dump for Lifetime {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object().field_f32("remaining", self.remaining).end_object();
-    }
-}
-
-impl Dump for CameraTarget {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        vec2(w, "offset", self.offset);
-        w.end_object();
-    }
-}
-
-impl Dump for PlayerTag {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object().end_object();
-    }
-}
-
-impl Dump for Animator {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        w.field_i64("current_clip", i64::from(self.current));
-        w.field_i64("frame", i64::from(self.frame));
-        w.field_f32("time", self.time);
-        w.field_bool("finished", self.finished);
-        w.end_object();
-    }
-}
+impl_dump!(Transform { vec2 position, f32 rotation, vec2 scale });
+impl_dump!(Velocity { vec2 linear, f32 angular });
+impl_dump!(Lifetime { f32 remaining });
+impl_dump!(CameraTarget { vec2 offset });
+impl_dump!(PlayerTag {});
+impl_dump!(Animator { i64 current => "current_clip", i64 frame, f32 time, bool finished });
 
 #[cfg(test)]
 mod tests {
@@ -248,6 +231,29 @@ mod tests {
         fn dump(&self, w: &mut JsonWriter) {
             w.begin_object().field_i64("hp", i64::from(self.0)).end_object();
         }
+    }
+
+    struct Stats {
+        hp: i32,
+        armor: u8,
+        regen: f32,
+        alive: bool,
+        pos: Vec2,
+        slot: usize,
+    }
+    impl_dump!(Stats { i64 hp, u64 armor, f32 regen => "regen_per_s", bool alive, vec2 pos, usize slot });
+
+    #[test]
+    fn impl_dump_writes_fields_in_order_with_renames() {
+        let s = Stats { hp: -3, armor: 7, regen: 0.5, alive: true, pos: vec2(1.0, 2.0), slot: 4 };
+        let mut w = JsonWriter::new();
+        s.dump(&mut w);
+        let text = w.finish();
+        assert_eq!(validate(&text), Ok(()), "{text}");
+        let at = |k: &str| text.find(k).unwrap_or_else(|| panic!("{k} missing in {text}"));
+        assert!(at("\"hp\": -3") < at("\"armor\": 7") && at("\"armor\"") < at("\"regen_per_s\": 0.5"), "{text}");
+        assert!(at("\"alive\": true") < at("\"pos\"") && at("\"pos\"") < at("\"slot\": 4"), "{text}");
+        assert!(!text.contains("\"regen\""), "renamed fields use only the new name: {text}");
     }
 
     fn world() -> World {

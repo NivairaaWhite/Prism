@@ -1276,34 +1276,13 @@ impl PlayScene {
     }
 }
 
-impl Dump for Enemy {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        w.field_u64("kind", self.kind as u64).field_f32("hp", self.hp).field_f32("timer", self.timer);
-        w.field_i64("state", i64::from(self.state)).field_f32("flash", self.flash);
-        w.end_object();
-    }
-}
-
-impl Dump for Bullet {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object();
-        w.field_bool("friendly", self.friendly)
-            .field_f32("damage", self.damage)
-            .field_i64("pierce", i64::from(self.pierce));
-        w.end_object();
-    }
-}
+impl_dump!(Enemy { usize kind, f32 hp, f32 timer, i64 state, f32 flash });
+impl_dump!(Bullet { bool friendly, f32 damage, i64 pierce });
+impl_dump!(SpawnWarning { usize kind, f32 time });
 
 impl Dump for Pickup {
     fn dump(&self, w: &mut JsonWriter) {
         w.begin_object().field_str("kind", &format!("{:?}", self.kind).to_lowercase()).end_object();
-    }
-}
-
-impl Dump for SpawnWarning {
-    fn dump(&self, w: &mut JsonWriter) {
-        w.begin_object().field_u64("kind", self.kind as u64).field_f32("time", self.time).end_object();
     }
 }
 

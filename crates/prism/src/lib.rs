@@ -49,6 +49,7 @@ pub mod prelude {
     pub use crate::fmath as fm;
     pub use crate::hash::StateHasher;
     pub use crate::image::{Image, rgba};
+    pub use crate::impl_dump;
     pub use crate::input::{Input, Key, MouseButton};
     pub use crate::json::JsonWriter;
     pub use crate::particles::{ParticleBurst, ParticleSystem};
