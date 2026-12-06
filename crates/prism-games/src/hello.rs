@@ -1,5 +1,5 @@
 //! The scene of the smallest useful Prism program: a controllable box on the ground. The world is the text file
-//! `data/hello.scene`; this file only adds the controls. The `prism_hello` binary runs it; it lives in the library so
+//! `data/hello.scene` and its keys are `data/hello.inputmap`; this file only adds what the box does with them. The `prism_hello` binary runs it; it lives in the library so
 //! tests (the allocation counter) can run the same scene.
 
 use prism::harness::{CommonOptions, Game};
@@ -10,6 +10,7 @@ use prism::prelude::*;
 pub struct HelloGame;
 
 const SCENE: &str = include_str!("../data/hello.scene");
+const INPUTS: &str = include_str!("../data/hello.inputmap");
 
 impl Game for HelloGame {
     type Options = ();
@@ -42,12 +43,12 @@ impl Default for Hello {
 impl Scene for Hello {
     fn on_enter(&mut self, e: &mut Engine) {
         let mut content = Content::new();
-        content.load_str("hello.scene", SCENE).expect("data/hello.scene is checked by the tests");
-        content.spawn_scene(&mut e.world, "hello").expect("data/hello.scene is checked by the tests");
+        let checked = "the files in data/ are checked by the tests";
+        content.load_str("hello.scene", SCENE).expect(checked);
+        content.load_str("hello.inputmap", INPUTS).expect(checked);
+        content.spawn_scene(&mut e.world, "hello").expect(checked);
+        content.bind_inputs(&mut e.input, "hello").expect(checked);
         self.player = e.world.find_by_name("player").unwrap_or(NULL_ENTITY);
-        e.input.bind("left", &[Key::A, Key::Left]);
-        e.input.bind("right", &[Key::D, Key::Right]);
-        e.input.bind("jump", &[Key::Space, Key::W, Key::Up]);
     }
 
     fn on_update(&mut self, e: &mut Engine, _dt: f32) {

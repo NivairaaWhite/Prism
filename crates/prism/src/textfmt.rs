@@ -276,6 +276,15 @@ impl Value for Vec2 {
     }
 }
 
+impl Value for (i32, i32) {
+    const EXPECTED: &'static str = "two whole numbers, w,h";
+    const EXAMPLE: &'static str = "16,16";
+    fn parse(s: &str) -> Option<(i32, i32)> {
+        let (a, b) = s.split_once(',')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    }
+}
+
 impl Value for IRect {
     const EXPECTED: &'static str = "four whole numbers, x,y,w,h";
     const EXAMPLE: &'static str = "0,0,16,16";
@@ -330,20 +339,40 @@ impl<'a> Fields<'a> {
         self.pairs.iter().any(|p| p.key.text == key)
     }
 
+    /// The setting when the line gives it.
+    pub fn opt<T: Value>(&mut self, key: &'static str) -> Result<Option<T>, ParseError> {
+        match self.find(key) {
+            None => Ok(None),
+            Some(p) => T::parse(&p.val.text).map(Some).ok_or_else(|| Self::bad::<T>(p)),
+        }
+    }
+
     /// The setting, or `default` when the line does not give it.
     pub fn get<T: Value>(&mut self, key: &'static str, default: T) -> Result<T, ParseError> {
-        match self.find(key) {
-            None => Ok(default),
-            Some(p) => T::parse(&p.val.text).ok_or_else(|| Self::bad::<T>(p)),
-        }
+        Ok(self.opt(key)?.unwrap_or(default))
     }
 
     /// The setting, which the line must give.
     pub fn require<T: Value>(&mut self, key: &'static str) -> Result<T, ParseError> {
-        match self.find(key) {
+        match self.opt(key)? {
+            Some(v) => Ok(v),
             None => Err(self.missing(key, T::EXAMPLE)),
-            Some(p) => T::parse(&p.val.text).ok_or_else(|| Self::bad::<T>(p)),
         }
+    }
+
+    /// A number that must lie in `lo..=hi`, when the line gives it.
+    pub fn opt_num(&mut self, key: &'static str, lo: f32, hi: f32) -> Result<Option<f32>, ParseError> {
+        let Some(v) = self.opt::<f32>(key)? else { return Ok(None) };
+        if (lo..=hi).contains(&v) {
+            return Ok(Some(v));
+        }
+        let message = format!("{key} must be between {lo} and {hi}, found '{v}'");
+        Err(self.error_at(key, message, format!("use a value from {lo} to {hi}")))
+    }
+
+    /// A number that must lie in `lo..=hi`, or `default`.
+    pub fn num(&mut self, key: &'static str, default: f32, lo: f32, hi: f32) -> Result<f32, ParseError> {
+        Ok(self.opt_num(key, lo, hi)?.unwrap_or(default))
     }
 
     /// A setting that names one of a fixed set of words.
@@ -501,6 +530,17 @@ mod tests {
         assert_eq!(f.get("r", IRect::default()).unwrap(), IRect { x: 1, y: 2, w: 3, h: 4 });
         assert_eq!(f.require::<String>("s").unwrap(), "abc");
         assert_eq!(f.get("absent", 9u32).unwrap(), 9, "a missing setting is its default");
+        assert_eq!(f.opt::<i32>("i").unwrap(), Some(-3));
+        assert_eq!(f.opt::<i32>("absent").unwrap(), None);
+        assert_eq!(f.num("n", 0.0, 0.0, 10.0).unwrap(), 2.5);
+        assert_eq!(f.opt_num("absent", 0.0, 1.0).unwrap(), None);
+        let e = f.num("n", 0.0, 0.0, 1.0).unwrap_err();
+        assert!(
+            e.message.contains("n must be between 0 and 1, found '2.5'") && e.fix == "use a value from 0 to 1",
+            "{e}"
+        );
+        assert_eq!(<(i32, i32) as Value>::parse("16,24"), Some((16, 24)));
+        assert_eq!(<(i32, i32) as Value>::parse("16.5,24"), None);
         assert_eq!(Color::parse("#3A5A40"), Some(Color::from_hex(0x3A5A40)), "same value as the code path");
         f.finish().unwrap();
     }

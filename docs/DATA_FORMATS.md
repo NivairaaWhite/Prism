@@ -6,8 +6,8 @@ parser with no dependencies. Every code block marked `prism` below is loaded by 
 
 ## Rules every format shares
 
-* The first line is the header `prism <kind> <version>`: kinds are `scene`, `prefab` (this page), and later `clips`,
-  `inputmap`, `materials`. A file written for a newer version than the engine reads is refused with a message saying so.
+* The first line is the header `prism <kind> <version>`: the kinds are `scene`, `prefab`, `clips`, `inputmap` and
+  `materials`, all version 1. A file written for a newer version than the engine reads is refused with a message saying so.
 * Blank lines are ignored. `#` followed by a space (or ending a line) starts a comment. `#FFB703` is a colour.
 * A *block* starts at the left margin; the lines indented under it belong to it.
 * Settings are `key=value`, with no spaces around `=` and no quotes (names are single words). Values: numbers
@@ -58,14 +58,62 @@ prefab crate
 | `Transform` | `position` (0,0), `rotation` radians (0), `scale` (1,1) |
 | `Velocity` | `linear` (0,0), `angular` (0) |
 | `Collider` | `shape` box/circle (box), `size` w,h (32,32), `radius` (16), `offset` (0,0), `trigger` (false), `one_way` (false), `layer` (1), `mask` (all) |
-| `RigidBody` | `type` dynamic/static/kinematic (dynamic), `mass`, `gravity_scale`, `friction`, `restitution`, `damping` (the defaults of that type) |
+| `RigidBody` | `type` dynamic/static/kinematic (dynamic), `material` (none), `mass`, `gravity_scale`, `friction`, `restitution`, `damping` (the defaults of that type) |
 | `Sprite` | `color` (white), `size` (32,32), `z` (0), `texture` (none), `src` x,y,w,h (whole texture), `flip_x`, `flip_y`, `visible` (true), `blend` alpha/additive/multiply |
+| `Animator` | `def` (required: an animator from a `clips` file), `play` (a clip name; none by default) |
 | `Lifetime` | `seconds` (1) |
 | `CameraTarget` | `offset` (0,0) |
 | `PlayerTag` | none |
 
 `layer` and `mask` take numbers or layer names joined with `|` (`layer=player mask=wall|enemy`, also `all` and `none`);
 the game declares its names in `Content::layers`. `texture` takes a name the game registered in `Content::textures`.
+
+## Sprite animation: `clips`
+
+```prism
+prism clips 1
+animator hero columns=8 frame=16,24          # the sheet: frames per row, size of one frame (origin=x,y if packed in an atlas)
+  clip idle 0..3 fps=6                       # frames count along the rows of the sheet, from 0
+  clip run  8..13 fps=12 loop=true
+  clip jump 16 fps=1 loop=false              # one frame
+```
+
+`fps` is 0.1 to 240 (default 10), `loop` defaults to true. A component line `Animator def=hero play=idle` makes an
+animator from it (clips are shared between all animators made from the same definition). Define animators before the
+files that use them.
+
+## Keys: `inputmap`
+
+```prism
+prism inputmap 1
+action left  a left                          # action NAME KEY KEY ...: any of the keys triggers it
+action right d right
+action jump  space w up
+```
+
+Key names are the ones `--input` scripts take: letters, digits, `left right up down`, `space enter escape tab
+backspace`, `shift ctrl` (and `lshift rshift lctrl rctrl`), `f1` to `f12`. `content.bind_inputs(&mut engine.input,
+"game")` binds the actions of `game.inputmap`; binding again replaces.
+
+## Friction and bounce by name: `materials`
+
+```prism
+prism materials 1
+material ice    friction=0.02                # friction 0 to 10, restitution 0 to 1, damping 0 to 100
+material rubber friction=0.9 restitution=0.8 damping=0.5
+```
+
+`RigidBody type=dynamic material=ice` takes the material's values; a setting on the `RigidBody` line itself wins over the
+material, and a value the material leaves out keeps the body's own.
+
+```prism
+prism prefab 1
+prefab slider
+  Collider size=24,24
+  RigidBody material=ice restitution=0.3
+  Sprite size=24,24 color=#8ECAE6
+  Animator def=hero play=run
+```
 
 ## Making your own component loadable
 

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::diag::did_you_mean;
 use crate::types::Vec2;
 
 /// One table is the single source of truth for [`Key`]: the variant, every name `--input` scripts and action files
@@ -33,6 +34,17 @@ macro_rules! keys {
             }
         }
     };
+}
+
+impl Key {
+    /// The `fix:` text for a word that is not a key name: a suggestion when it looks like a typo, then what is allowed.
+    pub fn name_hint(word: &str) -> String {
+        let guess =
+            did_you_mean(word, KEY_NAMES.iter().copied()).map_or(String::new(), |k| format!("did you mean '{k}'? "));
+        format!(
+            "{guess}use a letter or digit, f1 to f12, left/right/up/down, space, enter, escape, tab, backspace, shift or ctrl"
+        )
+    }
 }
 
 keys! {

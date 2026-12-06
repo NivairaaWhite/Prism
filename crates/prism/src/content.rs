@@ -1,4 +1,4 @@
-//! Data-driven content: scenes and prefabs written as text files instead of Rust.
+//! Data-driven content: everything a game can describe in text instead of Rust.
 //!
 //! ```text
 //! prism scene 1
@@ -16,21 +16,24 @@
 //! spawn coin at=160,150 name=bonus Sprite.color=#FF0000
 //! ```
 //!
-//! A component line is `Name key=value ...`; the settings each built-in component reads are listed in
-//! `docs/DATA_FORMATS.md`. A game makes its own components loadable with one line,
-//! `impl_load!(Pickup { value, spin => "spin_speed" });`, and registers them with
-//! [`Content::component`]. The same file always builds the same entities in the same order, so a scene loaded from
-//! data has the same state hash as one built by code.
+//! Five kinds of file are read by [`Content::load_str`]: `scene` and `prefab` (entities), `clips` (sprite animation),
+//! `inputmap` (action names and their keys) and `materials` (friction and bounce by name). `docs/DATA_FORMATS.md` lists
+//! every setting. A game makes its own components loadable with one line,
+//! `impl_load!(Pickup { value, spin => "spin_speed" });`, and registers them with [`Content::component`]. The same file
+//! always builds the same entities in the same order, so a scene loaded from data has the same state hash as one built
+//! by code.
 //!
 //! [`Content`] never touches the disk: [`Content::load_str`] takes text, so loose files, `include_str!` and `.pak`
-//! entries all work. Everything a file refers to (textures, layers, other prefabs) must be loaded or registered
-//! before the file, and every error in the file is reported when it is loaded, not when it is first spawned.
+//! entries all work. Everything a file refers to (textures, layers, materials, animators, prefabs) must be loaded or
+//! registered before the file, and every error in the file is reported when it is loaded, not when it is first used.
 
 use std::collections::BTreeMap;
 
+use crate::animation::{AnimClip, Animator, Clips};
 use crate::components::*;
 use crate::diag::ParseError;
 use crate::ecs::{Entity, World};
+use crate::input::{Input, Key};
 use crate::textfmt::{Doc, Fields, Line, Pair, Tok, expect_words, one_of};
 use crate::types::{BlendMode, IRect, TextureId, Vec2, vec2};
 
@@ -76,13 +79,78 @@ pub struct Spec {
 #[derive(Clone, Debug)]
 pub struct EntityDef {
     pub name: String,
-    /// Where it is defined (for errors).
-    pub at: Tok,
     pub specs: Vec<Spec>,
 }
 
+/// Friction and bounce by name (`RigidBody material=ice`). A value the file leaves out keeps the body's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Material {
+    pub friction: Option<f32>,
+    pub restitution: Option<f32>,
+    pub damping: Option<f32>,
+}
+
+/// A sprite sheet's layout and its clips; `Animator def=NAME` makes an [`Animator`] from it.
+#[derive(Clone, Debug)]
+pub struct AnimatorDef {
+    pub columns: i32,
+    pub frame_w: i32,
+    pub frame_h: i32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub clips: Clips,
+}
+
+impl AnimatorDef {
+    /// A fresh animator sharing this definition's clips (cheap: the clips are reference counted).
+    pub fn to_animator(&self) -> Animator {
+        Animator {
+            clips: self.clips.clone(),
+            columns: self.columns,
+            frame_w: self.frame_w,
+            frame_h: self.frame_h,
+            origin_x: self.origin_x,
+            origin_y: self.origin_y,
+            ..Animator::default()
+        }
+    }
+}
+
+/// Named things loaded from files. Each remembers where it was defined, so a second file defining the same name is an
+/// error, while the same file loaded again (a reload) replaces it.
+struct Named<T>(BTreeMap<String, (Tok, T)>);
+
+impl<T> Named<T> {
+    fn get(&self, name: &str) -> Option<&T> {
+        self.0.get(name).map(|(_, v)| v)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// Stores `items` unless two share a name or one is already defined by another file.
+    fn commit(&mut self, items: Vec<(Tok, T)>, what: &str) -> Result<(), ParseError> {
+        for (i, (name, _)) in items.iter().enumerate() {
+            if items[..i].iter().any(|(n, _)| n.text == name.text) {
+                return Err(
+                    name.error(format!("{what} '{}' is defined twice in this file", name.text), "rename one of them")
+                );
+            }
+            if let Some((old, _)) = self.0.get(&name.text).filter(|(old, _)| old.file != name.file) {
+                let message = format!("{what} '{}' is already defined in {}:{}", name.text, old.file, old.line);
+                return Err(name.error(message, "rename one of them"));
+            }
+        }
+        for (name, v) in items {
+            self.0.insert(name.text.clone(), (name, v));
+        }
+        Ok(())
+    }
+}
+
 /// The kinds of file [`Content::load_str`] reads, with the newest version of each.
-const KINDS: &[(&str, u32)] = &[("scene", 1), ("prefab", 1)];
+const KINDS: &[(&str, u32)] = &[("scene", 1), ("prefab", 1), ("clips", 1), ("inputmap", 1), ("materials", 1)];
 
 /// Everything loaded from data files, plus what the files may refer to.
 pub struct Content {
@@ -91,8 +159,11 @@ pub struct Content {
     pub textures: BTreeMap<String, TextureId>,
     /// Layer names a `Collider` may use (`layer=player mask=wall|enemy`).
     pub layers: Vec<(String, u32)>,
-    prefabs: BTreeMap<String, EntityDef>,
+    prefabs: Named<EntityDef>,
+    materials: Named<Material>,
+    animators: Named<AnimatorDef>,
     scenes: BTreeMap<String, Vec<EntityDef>>,
+    inputmaps: BTreeMap<String, Vec<(String, Vec<Key>)>>,
 }
 
 impl Default for Content {
@@ -102,20 +173,25 @@ impl Default for Content {
 }
 
 impl Content {
-    /// Knows the engine's own components: `Transform Velocity Collider RigidBody Sprite Lifetime CameraTarget PlayerTag`.
+    /// Knows the engine's own components:
+    /// `Transform Velocity Collider RigidBody Sprite Animator Lifetime CameraTarget PlayerTag`.
     pub fn new() -> Content {
         let mut c = Content {
             loaders: Vec::new(),
             textures: BTreeMap::new(),
             layers: Vec::new(),
-            prefabs: BTreeMap::new(),
+            prefabs: Named(BTreeMap::new()),
+            materials: Named(BTreeMap::new()),
+            animators: Named(BTreeMap::new()),
             scenes: BTreeMap::new(),
+            inputmaps: BTreeMap::new(),
         };
         c.component::<Transform>("Transform");
         c.component::<Velocity>("Velocity");
         c.component::<Collider>("Collider");
         c.component::<RigidBody>("RigidBody");
         c.component::<Sprite>("Sprite");
+        c.component::<Animator>("Animator");
         c.component::<Lifetime>("Lifetime");
         c.component::<CameraTarget>("CameraTarget");
         c.component::<PlayerTag>("PlayerTag");
@@ -136,57 +212,52 @@ impl Content {
         }
     }
 
-    /// Reads a scene or prefab file (`kind` comes from its header). On any error nothing is kept. A file loaded
-    /// again replaces what it defined before; two files may not define the same prefab.
+    /// Reads a file of any of the five kinds (its header says which). On any error nothing is kept. A file loaded
+    /// again replaces what it defined before; two files may not define the same name.
     pub fn load_str(&mut self, file: &str, text: &str) -> Result<(), ParseError> {
         let doc = Doc::parse(file, text, KINDS)?;
+        match doc.kind.as_str() {
+            "clips" => self.load_clips(&doc),
+            "inputmap" => self.load_inputmap(&doc),
+            "materials" => self.load_materials(&doc),
+            _ => self.load_world(&doc),
+        }
+    }
+
+    fn load_world(&mut self, doc: &Doc) -> Result<(), ParseError> {
         let is_scene = doc.kind == "scene";
-        let mut prefabs: Vec<(String, EntityDef)> = Vec::new();
+        let mut prefabs: Vec<(Tok, EntityDef)> = Vec::new();
         let mut entities = Vec::new();
         for (head, body) in doc.blocks()? {
             let word = &head.toks[0];
             match word.text.as_str() {
                 "prefab" => {
                     expect_words(head, 2, "prefab NAME")?;
-                    let name = head.toks[1].text.clone();
-                    let def = self.parse_entity(&name, head, body)?;
-                    if let Some(old) = self.prefabs.get(&name).filter(|o| o.at.file != word.file) {
-                        let message = format!("prefab '{name}' is already defined in {}:{}", old.at.file, old.at.line);
-                        return Err(head.toks[1].error(message, "rename one of them"));
-                    }
-                    if prefabs.iter().any(|(n, _)| *n == name) {
-                        return Err(
-                            head.toks[1].error(format!("prefab '{name}' is defined twice in this file"), "rename one")
-                        );
-                    }
+                    let def = self.parse_entity(&head.toks[1].text, body)?;
                     self.check(&def)?;
-                    prefabs.push((name, def));
+                    prefabs.push((head.toks[1].clone(), def));
                 }
                 "entity" if is_scene => {
                     if head.toks.len() > 2 {
                         expect_words(head, 2, "entity NAME")?;
                     }
-                    let name = head.toks.get(1).map_or("", |t| t.text.as_str());
-                    let def = self.parse_entity(name, head, body)?;
+                    let def = self.parse_entity(head.toks.get(1).map_or("", |t| t.text.as_str()), body)?;
                     self.check(&def)?;
                     entities.push(def);
                 }
                 "spawn" if is_scene => {
                     if let Some(extra) = body.first() {
                         let message = "a spawn line takes no indented lines under it";
-                        return Err(extra.toks[0].error(
-                            message,
-                            "change the instance with settings like Sprite.color=#FF0000, or use an `entity` block",
-                        ));
+                        let fix =
+                            "change the instance with settings like Sprite.color=#FF0000, or use an `entity` block";
+                        return Err(extra.toks[0].error(message, fix));
                     }
-                    if head.toks.len() < 2 {
+                    let Some(name) = head.toks.get(1) else {
                         return Err(word.error("`spawn` needs the prefab to make", "write `spawn PREFAB at=x,y`"));
-                    }
-                    let name = &head.toks[1];
-                    let local = prefabs.iter().find(|(n, _)| *n == name.text).map(|(_, d)| d);
+                    };
+                    let local = prefabs.iter().find(|(n, _)| n.text == name.text).map(|(_, d)| d);
                     let Some(prefab) = local.or_else(|| self.prefabs.get(&name.text)) else {
-                        let all =
-                            prefabs.iter().map(|(n, _)| n.as_str()).chain(self.prefabs.keys().map(String::as_str));
+                        let all = prefabs.iter().map(|(n, _)| n.text.as_str()).chain(self.prefabs.keys());
                         return Err(name.error(format!("no prefab named '{}'", name.text), one_of(&name.text, all)));
                     };
                     let def = with_overrides(prefab, &Pair::parse_all(&head.toks[2..])?)?;
@@ -201,22 +272,19 @@ impl Content {
                 }
             }
         }
-        for (name, def) in prefabs {
-            self.prefabs.insert(name, def);
-        }
+        self.prefabs.commit(prefabs, "prefab")?;
         if is_scene {
-            self.scenes.insert(scene_name(file), entities);
+            self.scenes.insert(stem(&doc.file), entities);
         }
         Ok(())
     }
 
-    fn parse_entity(&self, name: &str, head: &Line, body: &[Line]) -> Result<EntityDef, ParseError> {
+    fn parse_entity(&self, name: &str, body: &[Line]) -> Result<EntityDef, ParseError> {
         let mut specs: Vec<Spec> = Vec::new();
         for line in body {
             let word = &line.toks[0];
             if !self.loaders.iter().any(|(n, _)| *n == word.text) {
-                let names = self.loaders.iter().map(|(n, _)| n.as_str());
-                return Err(word.error(format!("unknown component '{}'", word.text), one_of(&word.text, names)));
+                return Err(self.unknown_component(word));
             }
             if specs.iter().any(|s| s.name.text == word.text) {
                 return Err(
@@ -225,7 +293,83 @@ impl Content {
             }
             specs.push(Spec { name: word.clone(), pairs: Pair::parse_all(&line.toks[1..])? });
         }
-        Ok(EntityDef { name: name.to_owned(), at: head.toks[0].clone(), specs })
+        Ok(EntityDef { name: name.to_owned(), specs })
+    }
+
+    fn unknown_component(&self, word: &Tok) -> ParseError {
+        word.error(
+            format!("unknown component '{}'", word.text),
+            one_of(&word.text, self.loaders.iter().map(|(n, _)| n.as_str())),
+        )
+    }
+
+    fn load_materials(&mut self, doc: &Doc) -> Result<(), ParseError> {
+        let mut out = Vec::new();
+        for (head, body) in doc.blocks()? {
+            let (name, rest) = directive(head, body, "material", false)?;
+            let pairs = Pair::parse_all(rest)?;
+            let mut f = Fields::new("material", &head.toks[0], &pairs);
+            let material = Material {
+                friction: f.opt_num("friction", 0.0, 10.0)?,
+                restitution: f.opt_num("restitution", 0.0, 1.0)?,
+                damping: f.opt_num("damping", 0.0, 100.0)?,
+            };
+            f.finish()?;
+            out.push((name.clone(), material));
+        }
+        self.materials.commit(out, "material")
+    }
+
+    fn load_inputmap(&mut self, doc: &Doc) -> Result<(), ParseError> {
+        let mut actions: Vec<(Tok, Vec<Key>)> = Vec::new();
+        for (head, body) in doc.blocks()? {
+            let (name, words) = directive(head, body, "action", false)?;
+            if words.is_empty() {
+                let message = format!("action '{}' has no keys", name.text);
+                return Err(name.error(message, "list its keys after the name, like `action jump space w up`"));
+            }
+            let key = |t: &Tok| {
+                Key::from_name(&t.text)
+                    .ok_or_else(|| t.error(format!("'{}' is not a key name", t.text), Key::name_hint(&t.text)))
+            };
+            let keys = words.iter().map(key).collect::<Result<Vec<_>, _>>()?;
+            if let Some((first, _)) = actions.iter().find(|(n, _)| n.text == name.text) {
+                let message = format!("action '{}' is already defined on line {}", name.text, first.line);
+                return Err(name.error(message, "list all its keys on one line"));
+            }
+            actions.push((name.clone(), keys));
+        }
+        self.inputmaps.insert(stem(&doc.file), actions.into_iter().map(|(n, k)| (n.text, k)).collect());
+        Ok(())
+    }
+
+    fn load_clips(&mut self, doc: &Doc) -> Result<(), ParseError> {
+        let mut out = Vec::new();
+        for (head, body) in doc.blocks()? {
+            let (name, rest) = directive(head, body, "animator", true)?;
+            let pairs = Pair::parse_all(rest)?;
+            let mut f = Fields::new("animator", &head.toks[0], &pairs);
+            let columns = f.get("columns", 1)?;
+            let (frame_w, frame_h) = f.get("frame", (16, 16))?;
+            let (origin_x, origin_y) = f.get("origin", (0, 0))?;
+            f.finish()?;
+            if columns < 1 || frame_w < 1 || frame_h < 1 {
+                let at = pairs.first().map_or(&head.toks[0], |p| &p.key);
+                return Err(at.error("columns and frame sizes must be at least 1", "write columns=8 frame=16,16"));
+            }
+            let mut clips = Clips::new();
+            for line in body {
+                let clip = parse_clip(line)?;
+                if clips.iter().any(|c| c.name == clip.name) {
+                    return Err(
+                        line.toks[1].error(format!("clip '{}' is defined twice", clip.name), "rename one of them")
+                    );
+                }
+                clips.push(clip);
+            }
+            out.push((name.clone(), AnimatorDef { columns, frame_w, frame_h, origin_x, origin_y, clips }));
+        }
+        self.animators.commit(out, "animator")
     }
 
     /// Builds the entity into a throw-away world so every mistake in it is found now.
@@ -242,10 +386,7 @@ impl Content {
         for spec in &def.specs {
             let Some((_, load)) = self.loaders.iter().find(|(n, _)| *n == spec.name.text) else {
                 world.destroy(e);
-                let names = self.loaders.iter().map(|(n, _)| n.as_str());
-                return Err(spec
-                    .name
-                    .error(format!("unknown component '{}'", spec.name.text), one_of(&spec.name.text, names)));
+                return Err(self.unknown_component(&spec.name));
             };
             let mut fields = Fields::new(&spec.name.text, &spec.name, &spec.pairs);
             if let Err(err) = load(&mut fields, self, world, e) {
@@ -259,11 +400,7 @@ impl Content {
     /// Creates every entity of the scene loaded from `<name>.scene`, in file order. On error nothing is left behind.
     pub fn spawn_scene(&self, world: &mut World, name: &str) -> Result<Vec<Entity>, ParseError> {
         let Some(defs) = self.scenes.get(name) else {
-            return Err(ParseError::whole(
-                name,
-                format!("no scene named '{name}'"),
-                one_of(name, self.scenes.keys().map(String::as_str)),
-            ));
+            return Err(unknown("scene", name, self.scenes.keys().map(String::as_str)));
         };
         let mut made = Vec::with_capacity(defs.len());
         for def in defs {
@@ -281,16 +418,27 @@ impl Content {
     /// Creates an instance of a prefab from game code, with the same changes a `spawn` line takes:
     /// `spawn_prefab(world, "coin", &[("at", "120,150"), ("Sprite.color", "#FF0000")])`.
     pub fn spawn_prefab(&self, world: &mut World, name: &str, changes: &[(&str, &str)]) -> Result<Entity, ParseError> {
-        let Some(prefab) = self.prefabs.get(name) else {
-            return Err(ParseError::whole(
-                name,
-                format!("no prefab named '{name}'"),
-                one_of(name, self.prefabs.keys().map(String::as_str)),
-            ));
-        };
+        let Some(prefab) = self.prefabs.get(name) else { return Err(unknown("prefab", name, self.prefabs.keys())) };
         let pairs: Vec<Pair> =
             changes.iter().map(|(k, v)| Pair { key: Tok::synthetic(k), val: Tok::synthetic(v) }).collect();
         self.spawn(world, &with_overrides(prefab, &pairs)?)
+    }
+
+    /// Binds every action of the input map loaded from `<name>.inputmap` (a later call rebinds).
+    pub fn bind_inputs(&self, input: &mut Input, name: &str) -> Result<(), ParseError> {
+        let Some(actions) = self.inputmaps.get(name) else {
+            return Err(unknown("input map", name, self.inputmaps.keys().map(String::as_str)));
+        };
+        actions.iter().for_each(|(action, keys)| input.bind(action, keys));
+        Ok(())
+    }
+
+    pub fn animator(&self, name: &str) -> Option<&AnimatorDef> {
+        self.animators.get(name)
+    }
+
+    pub fn material(&self, name: &str) -> Option<&Material> {
+        self.materials.get(name)
     }
 
     pub fn scene_names(&self) -> impl Iterator<Item = &str> {
@@ -298,14 +446,84 @@ impl Content {
     }
 
     pub fn prefab_names(&self) -> impl Iterator<Item = &str> {
-        self.prefabs.keys().map(String::as_str)
+        self.prefabs.keys()
     }
 }
 
+fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a str>) -> ParseError {
+    ParseError::whole(name, format!("no {what} named '{name}'"), one_of(name, known))
+}
+
 /// `levels/arena.scene` is the scene `arena`.
-fn scene_name(file: &str) -> String {
+fn stem(file: &str) -> String {
     let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
     base.split('.').next().unwrap_or(base).to_owned()
+}
+
+/// A left-margin line `keyword NAME settings...`: returns the name and the words after it. `body_ok` says whether
+/// indented lines may follow.
+fn directive<'a>(
+    head: &'a Line,
+    body: &[Line],
+    keyword: &str,
+    body_ok: bool,
+) -> Result<(&'a Tok, &'a [Tok]), ParseError> {
+    let word = &head.toks[0];
+    if word.text != keyword {
+        let message = format!("'{}' is not allowed at the left margin of this file", word.text);
+        return Err(word.error(message, format!("start each line with `{keyword}`")));
+    }
+    if let Some(extra) = body.first().filter(|_| !body_ok) {
+        let message = format!("a `{keyword}` line takes no indented lines under it");
+        return Err(extra.toks[0].error(message, "put everything on the one line"));
+    }
+    let Some(name) = head.toks.get(1) else {
+        return Err(word.error(format!("`{keyword}` needs a name"), format!("write `{keyword} NAME ...`")));
+    };
+    Ok((name, &head.toks[2..]))
+}
+
+/// `clip NAME FIRST..LAST fps=F loop=B` (or a single frame `clip NAME 3`).
+fn parse_clip(line: &Line) -> Result<AnimClip, ParseError> {
+    expect_clip_shape(line)?;
+    let (name, frames) = (&line.toks[1], &line.toks[2]);
+    let bad = || {
+        frames.error(
+            format!("'{}' is not a frame range", frames.text),
+            "write FIRST..LAST (like 0..3) or one frame number",
+        )
+    };
+    let (first, last) = match frames.text.split_once("..") {
+        Some((a, b)) => (a.parse::<i32>().map_err(|_| bad())?, b.parse::<i32>().map_err(|_| bad())?),
+        None => {
+            let n = frames.text.parse::<i32>().map_err(|_| bad())?;
+            (n, n)
+        }
+    };
+    if first < 0 || last < first {
+        let message = format!("frames {first}..{last} must count up from 0 or more");
+        return Err(frames.error(message, "the first frame comes first, as in 0..3"));
+    }
+    let pairs = Pair::parse_all(&line.toks[3..])?;
+    let mut f = Fields::new("clip", &line.toks[0], &pairs);
+    let fps = f.num("fps", 10.0, 0.1, 240.0)?;
+    let looping = f.get("loop", true)?;
+    f.finish()?;
+    Ok(AnimClip::new(&name.text, first, last, fps, looping))
+}
+
+fn expect_clip_shape(line: &Line) -> Result<(), ParseError> {
+    let word = &line.toks[0];
+    if word.text != "clip" {
+        let message = format!("'{}' is not allowed under an animator", word.text);
+        return Err(word.error(message, "write `clip NAME FIRST..LAST fps=12`"));
+    }
+    if line.toks.len() < 3 {
+        return Err(
+            line.toks[line.toks.len() - 1].error("a clip needs a name and its frames", "write `clip run 8..13 fps=12`")
+        );
+    }
+    Ok(())
 }
 
 /// A copy of `prefab` with the changes of a `spawn` line applied: `name=`, `at=` and `Component.setting=value`.
@@ -383,18 +601,28 @@ impl Load for Collider {
 }
 
 impl Load for RigidBody {
-    fn load(f: &mut Fields, _: &Content) -> Result<Self, ParseError> {
+    fn load(f: &mut Fields, c: &Content) -> Result<Self, ParseError> {
         let kinds = [("dynamic", BodyType::Dynamic), ("static", BodyType::Static), ("kinematic", BodyType::Kinematic)];
         let mut b = match f.choice("type", &kinds, BodyType::Dynamic)? {
             BodyType::Dynamic => RigidBody::dynamic(1.0),
             BodyType::Static => RigidBody::fixed(RigidBody::default().friction),
             BodyType::Kinematic => RigidBody::kinematic(),
         };
+        if let Some(name) = f.word("material") {
+            let Some(m) = c.materials.get(&name.text) else {
+                return Err(
+                    name.error(format!("no material named '{}'", name.text), one_of(&name.text, c.materials.keys()))
+                );
+            };
+            b.friction = m.friction.unwrap_or(b.friction);
+            b.restitution = m.restitution.unwrap_or(b.restitution);
+            b.linear_damping = m.damping.unwrap_or(b.linear_damping);
+        }
         b.mass = f.get("mass", b.mass)?;
         b.gravity_scale = f.get("gravity_scale", b.gravity_scale)?;
-        b.friction = f.get("friction", b.friction)?;
-        b.restitution = f.get("restitution", b.restitution)?;
-        b.linear_damping = f.get("damping", b.linear_damping)?;
+        b.friction = f.num("friction", b.friction, 0.0, 10.0)?;
+        b.restitution = f.num("restitution", b.restitution, 0.0, 1.0)?;
+        b.linear_damping = f.num("damping", b.linear_damping, 0.0, 100.0)?;
         Ok(b)
     }
 }
@@ -425,6 +653,28 @@ impl Load for Sprite {
             visible: f.get("visible", d.visible)?,
             blend: f.choice("blend", &blends, d.blend)?,
         })
+    }
+}
+
+impl Load for Animator {
+    fn load(f: &mut Fields, c: &Content) -> Result<Self, ParseError> {
+        let name: String = f.require("def")?;
+        let Some(def) = c.animators.get(&name) else {
+            return Err(f.error_at("def", format!("no animator named '{name}'"), one_of(&name, c.animators.keys())));
+        };
+        let mut animator = def.to_animator();
+        if let Some(clip) = f.opt::<String>("play")? {
+            if !animator.clips.iter().any(|x| x.name == clip) {
+                let names = animator.clips.iter().map(|x| x.name.as_str());
+                return Err(f.error_at(
+                    "play",
+                    format!("animator '{name}' has no clip '{clip}'"),
+                    one_of(&clip, names),
+                ));
+            }
+            animator.play(&clip);
+        }
+        Ok(animator)
     }
 }
 
@@ -617,10 +867,12 @@ entity e
             c.load_str(&format!("DATA_FORMATS.md-block{}.{kind}", i + 1), text).unwrap_or_else(|e| panic!("{e}"));
             loaded += 1;
         }
-        assert!(loaded >= 2, "the page shows a scene and a prefab file");
+        assert!(loaded >= 6, "the page shows a scene, prefabs, clips, an input map and materials");
         let mut w = World::new();
         assert_eq!(c.spawn_scene(&mut w, "DATA_FORMATS").unwrap().len(), 3);
-        assert!(c.prefab_names().any(|n| n == "crate") && c.prefab_names().any(|n| n == "coin"));
+        assert!(c.prefab_names().any(|n| n == "crate") && c.prefab_names().any(|n| n == "slider"));
+        assert!(c.animator("hero").is_some() && c.material("rubber").is_some());
+        c.bind_inputs(&mut Input::default(), "DATA_FORMATS").unwrap();
     }
 
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -641,5 +893,133 @@ entity e
         assert_eq!(*w.get::<Pickup>(e).unwrap(), Pickup { value: 5, spin: 2.5, tint: Color::WHITE });
         let e = c.load_str("q.scene", "prism scene 1\nentity gem\n  Pickup spin_spead=1\n").unwrap_err();
         assert_eq!(e.fix, "did you mean `spin_speed`?");
+    }
+
+    const CLIPS: &str = "prism clips 1
+animator hero columns=8 frame=16,24 origin=4,2
+  clip idle 0..3 fps=6
+  clip run  8..13 fps=12 loop=true
+  clip jump 16 fps=1 loop=false
+";
+
+    #[test]
+    fn clips_build_animators_that_share_their_clips() {
+        let mut c = Content::new();
+        c.load_str("hero.clips", CLIPS).unwrap();
+        let def = c.animator("hero").unwrap().clone();
+        assert_eq!((def.columns, def.frame_w, def.frame_h, def.origin_x, def.origin_y), (8, 16, 24, 4, 2));
+        assert_eq!(def.clips[1], AnimClip::new("run", 8, 13, 12.0, true));
+        assert_eq!(def.clips[2], AnimClip::new("jump", 16, 16, 1.0, false));
+        c.load_str("p.prefab", "prism prefab 1\nprefab hero\n  Sprite size=16,24\n  Animator def=hero play=run\n")
+            .unwrap();
+        let mut w = World::new();
+        let (a, b) = (
+            c.spawn_prefab(&mut w, "hero", &[]).unwrap(),
+            c.spawn_prefab(&mut w, "hero", &[("Animator.play", "idle")]).unwrap(),
+        );
+        let (a, b) = (w.get::<Animator>(a).unwrap(), w.get::<Animator>(b).unwrap());
+        assert_eq!((a.current_name(), b.current_name()), ("run", "idle"));
+        assert!(a.clips == b.clips && a.clips == def.clips, "the clips are shared, not copied per entity");
+    }
+
+    #[test]
+    fn clip_errors_point_at_the_word() {
+        let bad = |body: &str| {
+            let mut c = Content::new();
+            c.load_str("x.clips", &format!("prism clips 1\nanimator a columns=4\n{body}")).unwrap_err()
+        };
+        let e = bad("  clip run 3..1 fps=5\n");
+        assert_eq!((e.line, e.column), (3, 12));
+        assert!(e.message.contains("frames 3..1 must count up"), "{e}");
+        let e = bad("  clip run a..b\n");
+        assert_eq!((e.line, e.column, e.fix.contains("FIRST..LAST")), (3, 12, true));
+        let e = bad("  clip run 0..3 fps=0\n");
+        assert!(e.message.contains("fps must be between 0.1 and 240, found '0'"), "{e}");
+        let e = bad("  clip run 0..3 fpss=5\n");
+        assert_eq!((e.fix.as_str(), e.column), ("did you mean `fps`?", 17));
+        let e = bad("  clip run 0..3\n  clip run 4..5\n");
+        assert_eq!(e.line, 4);
+        assert!(e.message.contains("defined twice"), "{e}");
+        let e = bad("  clap run 0..3\n");
+        assert!(e.message.contains("'clap' is not allowed under an animator"), "{e}");
+        let e = bad("  clip run\n");
+        assert!(e.message.contains("needs a name and its frames"), "{e}");
+        let mut c = Content::new();
+        let e = c.load_str("x.clips", "prism clips 1\nanimator a columns=0\n").unwrap_err();
+        assert!(e.message.contains("at least 1"), "{e}");
+        c.load_str("x.clips", CLIPS).unwrap();
+        let e = c.load_str("y.prefab", "prism prefab 1\nprefab p\n  Animator def=hreo\n").unwrap_err();
+        assert_eq!((e.line, e.column, e.fix.as_str()), (3, 16, "did you mean `hero`?"));
+        let e = c.load_str("y.prefab", "prism prefab 1\nprefab p\n  Animator def=hero play=runn\n").unwrap_err();
+        assert_eq!(e.fix, "did you mean `run`?");
+        let e = c.load_str("y.prefab", "prism prefab 1\nprefab p\n  Animator\n").unwrap_err();
+        assert_eq!(e.fix, "add def=name to the line");
+        let e = c.load_str("z.clips", CLIPS).unwrap_err();
+        assert!(e.message.contains("animator 'hero' is already defined in x.clips:2"), "{e}");
+    }
+
+    #[test]
+    fn input_maps_bind_actions() {
+        let mut c = Content::new();
+        c.load_str("game.inputmap", "prism inputmap 1\n# movement\naction left a Left\naction jump space W up\n")
+            .unwrap();
+        let mut i = Input::default();
+        c.bind_inputs(&mut i, "game").unwrap();
+        i.begin_frame();
+        i.set_key(Key::W, true);
+        i.set_key(Key::Left, true);
+        assert!(i.action_down("jump") && i.action_down("left") && !i.action_down("right"));
+        assert_eq!(c.bind_inputs(&mut i, "gmae").unwrap_err().fix, "did you mean `game`?");
+
+        let bad = |text: &str| Content::new().load_str("k.inputmap", &format!("prism inputmap 1\n{text}")).unwrap_err();
+        let e = bad("action jump spcae\n");
+        assert_eq!((e.line, e.column), (2, 13));
+        assert!(e.fix.starts_with("did you mean 'space'? use a letter or digit"), "{e}");
+        let e = bad("action jump\n");
+        assert!(e.message.contains("action 'jump' has no keys"), "{e}");
+        let e = bad("action a x\naction a y\n");
+        assert_eq!(e.line, 3);
+        let e = bad("bind a x\n");
+        assert!(e.message.contains("'bind' is not allowed") && e.fix == "start each line with `action`", "{e}");
+        let e = bad("action a x\n  extra\n");
+        assert!(e.message.contains("takes no indented lines"), "{e}");
+        assert!(bad("action\n").message.contains("needs a name"));
+    }
+
+    #[test]
+    fn materials_set_friction_and_bounce_by_name() {
+        let mut c = Content::new();
+        c.load_str(
+            "m.materials",
+            "prism materials 1\nmaterial ice friction=0.02\nmaterial rubber friction=0.9 restitution=0.8 damping=1\n",
+        )
+        .unwrap();
+        assert_eq!(c.material("ice"), Some(&Material { friction: Some(0.02), restitution: None, damping: None }));
+        let spawn = |c: &mut Content, line: &str| {
+            let mut w = World::new();
+            c.load_str("s.scene", &format!("prism scene 1\nentity e\n  RigidBody {line}\n"))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let e = c.spawn_scene(&mut w, "s").unwrap()[0];
+            *w.get::<RigidBody>(e).unwrap()
+        };
+        let b = spawn(&mut c, "material=rubber");
+        assert_eq!((b.friction, b.restitution, b.linear_damping), (0.9, 0.8, 1.0));
+        let b = spawn(&mut c, "material=ice restitution=0.5");
+        assert_eq!((b.friction, b.restitution), (0.02, 0.5), "a setting on the line wins over the material");
+        let b = spawn(&mut c, "type=static material=ice");
+        assert_eq!((b.body_type, b.friction, b.mass), (BodyType::Static, 0.02, 0.0));
+        let b = spawn(&mut c, "");
+        assert_eq!((b.friction, b.restitution), (0.4, 0.0), "no material: the body's own values");
+
+        let e = c.load_str("s.scene", "prism scene 1\nentity e\n  RigidBody material=ise\n").unwrap_err();
+        assert_eq!((e.line, e.column), (3, 22));
+        let e = Content::new().load_str("s.scene", "prism scene 1\nentity e\n  RigidBody friction=-1\n").unwrap_err();
+        assert!(e.message.contains("friction must be between 0 and 10, found '-1'"), "{e}");
+        let bad =
+            |text: &str| Content::new().load_str("m.materials", &format!("prism materials 1\n{text}")).unwrap_err();
+        assert!(bad("material x restitution=2\n").message.contains("restitution must be between 0 and 1"));
+        assert_eq!(bad("material x frction=1\n").fix, "did you mean `friction`?");
+        assert!(bad("material\n").message.contains("needs a name"));
+        assert!(bad("material a\nmaterial a\n").message.contains("defined twice"));
     }
 }

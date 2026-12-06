@@ -88,19 +88,8 @@ pub fn parse(file: &str, text: &str) -> Result<Vec<ScriptedKey>, ParseError> {
         };
         let (key_at, key_text) = tokens[1];
         let Some(key) = Key::from_name(key_text) else {
-            let hint = match did_you_mean(key_text, KEY_NAMES.iter().copied()) {
-                Some(s) => format!("did you mean '{s}'? "),
-                None => String::new(),
-            };
-            return Err(ParseError::new(
-                file,
-                line_no,
-                col(key_at),
-                format!("'{key_text}' is not a key name"),
-                format!(
-                    "{hint}use a letter or digit, f1 to f12, left/right/up/down, space, enter, escape, tab, backspace, shift or ctrl"
-                ),
-            ));
+            let message = format!("'{key_text}' is not a key name");
+            return Err(ParseError::new(file, line_no, col(key_at), message, Key::name_hint(key_text)));
         };
         let (action_at, action_text) = tokens[2];
         match action_text.to_ascii_lowercase().as_str() {
