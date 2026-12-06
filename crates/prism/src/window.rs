@@ -71,96 +71,24 @@ fn to_logical(pos: PhysicalPosition<f64>, (fx, fy, dw, dh): Fit, w: i32, h: i32)
     vec2((pos.x as f32 - fx as f32) * w as f32 / dw as f32, (pos.y as f32 - fy as f32) * h as f32 / dh as f32)
 }
 
+/// winit's physical key to Prism's [`Key`] (anything not listed is `Key::Unknown`).
 fn map_key(code: KeyCode) -> Key {
-    use KeyCode as K;
-    const LETTERS: [Key; 26] = [
-        Key::A,
-        Key::B,
-        Key::C,
-        Key::D,
-        Key::E,
-        Key::F,
-        Key::G,
-        Key::H,
-        Key::I,
-        Key::J,
-        Key::K,
-        Key::L,
-        Key::M,
-        Key::N,
-        Key::O,
-        Key::P,
-        Key::Q,
-        Key::R,
-        Key::S,
-        Key::T,
-        Key::U,
-        Key::V,
-        Key::W,
-        Key::X,
-        Key::Y,
-        Key::Z,
-    ];
-    const DIGITS: [Key; 10] =
-        [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-    const FUNCTION: [Key; 12] =
-        [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12];
-    const LETTER_CODES: [KeyCode; 26] = [
-        K::KeyA,
-        K::KeyB,
-        K::KeyC,
-        K::KeyD,
-        K::KeyE,
-        K::KeyF,
-        K::KeyG,
-        K::KeyH,
-        K::KeyI,
-        K::KeyJ,
-        K::KeyK,
-        K::KeyL,
-        K::KeyM,
-        K::KeyN,
-        K::KeyO,
-        K::KeyP,
-        K::KeyQ,
-        K::KeyR,
-        K::KeyS,
-        K::KeyT,
-        K::KeyU,
-        K::KeyV,
-        K::KeyW,
-        K::KeyX,
-        K::KeyY,
-        K::KeyZ,
-    ];
-    const DIGIT_CODES: [KeyCode; 10] =
-        [K::Digit0, K::Digit1, K::Digit2, K::Digit3, K::Digit4, K::Digit5, K::Digit6, K::Digit7, K::Digit8, K::Digit9];
-    const FUNCTION_CODES: [KeyCode; 12] =
-        [K::F1, K::F2, K::F3, K::F4, K::F5, K::F6, K::F7, K::F8, K::F9, K::F10, K::F11, K::F12];
-    if let Some(i) = LETTER_CODES.iter().position(|&c| c == code) {
-        return LETTERS[i];
+    macro_rules! table {
+        ($($code:ident => $key:ident),* $(,)?) => {
+            match code { $(KeyCode::$code => Key::$key,)* _ => Key::Unknown }
+        };
     }
-    if let Some(i) = DIGIT_CODES.iter().position(|&c| c == code) {
-        return DIGITS[i];
-    }
-    if let Some(i) = FUNCTION_CODES.iter().position(|&c| c == code) {
-        return FUNCTION[i];
-    }
-    match code {
-        K::ArrowLeft => Key::Left,
-        K::ArrowRight => Key::Right,
-        K::ArrowUp => Key::Up,
-        K::ArrowDown => Key::Down,
-        K::Space => Key::Space,
-        K::Enter => Key::Enter,
-        K::Escape => Key::Escape,
-        K::Tab => Key::Tab,
-        K::Backspace => Key::Backspace,
-        K::ShiftLeft => Key::LShift,
-        K::ShiftRight => Key::RShift,
-        K::ControlLeft => Key::LCtrl,
-        K::ControlRight => Key::RCtrl,
-        _ => Key::Unknown,
+    table! {
+        KeyA => A, KeyB => B, KeyC => C, KeyD => D, KeyE => E, KeyF => F, KeyG => G, KeyH => H, KeyI => I,
+        KeyJ => J, KeyK => K, KeyL => L, KeyM => M, KeyN => N, KeyO => O, KeyP => P, KeyQ => Q, KeyR => R,
+        KeyS => S, KeyT => T, KeyU => U, KeyV => V, KeyW => W, KeyX => X, KeyY => Y, KeyZ => Z,
+        Digit0 => Num0, Digit1 => Num1, Digit2 => Num2, Digit3 => Num3, Digit4 => Num4,
+        Digit5 => Num5, Digit6 => Num6, Digit7 => Num7, Digit8 => Num8, Digit9 => Num9,
+        F1 => F1, F2 => F2, F3 => F3, F4 => F4, F5 => F5, F6 => F6, F7 => F7, F8 => F8, F9 => F9, F10 => F10,
+        F11 => F11, F12 => F12,
+        ArrowLeft => Left, ArrowRight => Right, ArrowUp => Up, ArrowDown => Down, Space => Space, Enter => Enter,
+        Escape => Escape, Tab => Tab, Backspace => Backspace, ShiftLeft => LShift, ShiftRight => RShift,
+        ControlLeft => LCtrl, ControlRight => RCtrl,
     }
 }
 

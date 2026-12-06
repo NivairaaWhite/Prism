@@ -5,142 +5,44 @@ use std::collections::HashMap;
 
 use crate::types::Vec2;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum Key {
-    #[default]
-    Unknown = 0,
-    A,
-    B,
-    C,
-    D,
-    E,
-    F,
-    G,
-    H,
-    I,
-    J,
-    K,
-    L,
-    M,
-    N,
-    O,
-    P,
-    Q,
-    R,
-    S,
-    T,
-    U,
-    V,
-    W,
-    X,
-    Y,
-    Z,
-    Num0,
-    Num1,
-    Num2,
-    Num3,
-    Num4,
-    Num5,
-    Num6,
-    Num7,
-    Num8,
-    Num9,
-    Left,
-    Right,
-    Up,
-    Down,
-    Space,
-    Enter,
-    Escape,
-    Tab,
-    Backspace,
-    LShift,
-    RShift,
-    LCtrl,
-    RCtrl,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    /// Not a key: the number of variants.
-    Count,
+/// One table is the single source of truth for [`Key`]: the variant, every name `--input` scripts and action files
+/// accept for it (the first name is the canonical one), and the list [`KEY_NAMES`] used for suggestions. Adding a key
+/// is one entry here (plus its window mapping in `window.rs`).
+macro_rules! keys {
+    ($($var:ident $($name:literal)+;)*) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        #[repr(u8)]
+        pub enum Key {
+            #[default]
+            Unknown = 0,
+            $($var,)*
+            /// Not a key: the number of variants.
+            Count,
+        }
+
+        /// Every key name the parser accepts (aliases included), for suggestions and documentation.
+        pub const KEY_NAMES: &[&str] = &[$($($name),+),*];
+
+        impl Key {
+            /// Case-insensitive name lookup (`"a"`, `"space"`, `"f1"`, `"esc"` ...), for command lines and data files.
+            pub fn from_name(name: &str) -> Option<Key> {
+                match name.to_ascii_lowercase().as_str() {
+                    $($($name)|+ => Some(Key::$var),)*
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-impl Key {
-    /// Case-insensitive name lookup (`"a"`, `"space"`, `"f1"`, `"esc"` ...), for command lines and config.
-    pub fn from_name(name: &str) -> Option<Key> {
-        let n = name.to_ascii_lowercase();
-        if n.len() == 1 {
-            let c = n.as_bytes()[0];
-            if c.is_ascii_lowercase() {
-                return Some(Key::LETTERS[usize::from(c - b'a')]);
-            }
-            if c.is_ascii_digit() {
-                return Some(Key::DIGITS[usize::from(c - b'0')]);
-            }
-        }
-        if let Some(num) = n.strip_prefix('f').and_then(|d| d.parse::<usize>().ok()) {
-            return (1..=12).contains(&num).then(|| Key::FUNCTION[num - 1]);
-        }
-        Some(match n.as_str() {
-            "left" => Key::Left,
-            "right" => Key::Right,
-            "up" => Key::Up,
-            "down" => Key::Down,
-            "space" => Key::Space,
-            "enter" | "return" => Key::Enter,
-            "escape" | "esc" => Key::Escape,
-            "tab" => Key::Tab,
-            "backspace" => Key::Backspace,
-            "lshift" | "shift" => Key::LShift,
-            "rshift" => Key::RShift,
-            "lctrl" | "ctrl" => Key::LCtrl,
-            "rctrl" => Key::RCtrl,
-            _ => return None,
-        })
-    }
-
-    const LETTERS: [Key; 26] = [
-        Key::A,
-        Key::B,
-        Key::C,
-        Key::D,
-        Key::E,
-        Key::F,
-        Key::G,
-        Key::H,
-        Key::I,
-        Key::J,
-        Key::K,
-        Key::L,
-        Key::M,
-        Key::N,
-        Key::O,
-        Key::P,
-        Key::Q,
-        Key::R,
-        Key::S,
-        Key::T,
-        Key::U,
-        Key::V,
-        Key::W,
-        Key::X,
-        Key::Y,
-        Key::Z,
-    ];
-    const DIGITS: [Key; 10] =
-        [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-    const FUNCTION: [Key; 12] =
-        [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12];
+keys! {
+    A "a"; B "b"; C "c"; D "d"; E "e"; F "f"; G "g"; H "h"; I "i"; J "j"; K "k"; L "l"; M "m";
+    N "n"; O "o"; P "p"; Q "q"; R "r"; S "s"; T "t"; U "u"; V "v"; W "w"; X "x"; Y "y"; Z "z";
+    Num0 "0"; Num1 "1"; Num2 "2"; Num3 "3"; Num4 "4"; Num5 "5"; Num6 "6"; Num7 "7"; Num8 "8"; Num9 "9";
+    Left "left"; Right "right"; Up "up"; Down "down"; Space "space"; Enter "enter" "return";
+    Escape "escape" "esc"; Tab "tab"; Backspace "backspace";
+    LShift "lshift" "shift"; RShift "rshift"; LCtrl "lctrl" "ctrl"; RCtrl "rctrl";
+    F1 "f1"; F2 "f2"; F3 "f3"; F4 "f4"; F5 "f5"; F6 "f6"; F7 "f7"; F8 "f8"; F9 "f9"; F10 "f10"; F11 "f11"; F12 "f12";
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -329,6 +231,10 @@ mod tests {
         assert_eq!(Key::from_name("7"), Some(Key::Num7));
         assert_eq!(Key::from_name("F12"), Some(Key::F12));
         assert_eq!(Key::from_name("f13"), None);
+        assert_eq!(Key::from_name("f01"), None, "exact names only");
+        assert_eq!(Key::from_name("f+1"), None);
+        assert_eq!(Key::from_name("rctrl"), Some(Key::RCtrl));
+        assert_eq!(Key::from_name("Ctrl"), Some(Key::LCtrl));
         assert_eq!(Key::from_name("Space"), Some(Key::Space));
         assert_eq!(Key::from_name("esc"), Some(Key::Escape));
         assert_eq!(Key::from_name("bogus"), None);
