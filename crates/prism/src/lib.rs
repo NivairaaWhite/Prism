@@ -10,6 +10,7 @@ pub mod animation;
 pub mod atlas;
 pub mod camera;
 pub mod components;
+pub mod content;
 pub mod diag;
 pub mod dump;
 /// The only module with `unsafe`: the multi-pool query machinery (see the safety notes there).
@@ -32,6 +33,7 @@ pub mod renderer;
 pub mod script;
 pub mod software_renderer;
 pub mod stats;
+pub mod textfmt;
 pub mod tilemap;
 pub mod types;
 #[cfg(feature = "window")]
@@ -43,6 +45,7 @@ pub mod prelude {
     pub use crate::atlas::{Atlas, AtlasBuilder, AtlasOptions};
     pub use crate::camera::Camera2D;
     pub use crate::components::*;
+    pub use crate::content::{Content, Load};
     pub use crate::dump::{Dump, DumpRegistry};
     pub use crate::ecs::{Entity, NULL_ENTITY, World};
     pub use crate::engine::{Engine, EngineConfig, EngineError, Scene, ScriptedKey};
@@ -50,6 +53,7 @@ pub mod prelude {
     pub use crate::hash::StateHasher;
     pub use crate::image::{Image, rgba};
     pub use crate::impl_dump;
+    pub use crate::impl_load;
     pub use crate::input::{Input, Key, MouseButton};
     pub use crate::json::JsonWriter;
     pub use crate::particles::{ParticleBurst, ParticleSystem};

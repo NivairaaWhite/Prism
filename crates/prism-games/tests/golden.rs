@@ -12,6 +12,7 @@ fn binary(name: &str) -> &'static str {
     match name {
         "prism_demo" => env!("CARGO_BIN_EXE_prism_demo"),
         "prism_arena" => env!("CARGO_BIN_EXE_prism_arena"),
+        "prism_hello" => env!("CARGO_BIN_EXE_prism_hello"),
         other => panic!("unknown binary {other}"),
     }
 }
@@ -82,6 +83,11 @@ fn golden_arena_seed42() {
 }
 
 #[test]
+fn golden_hello() {
+    golden("hello_120");
+}
+
+#[test]
 fn every_line_of_the_table_has_a_test() {
     let table = include_str!("golden/runs.txt");
     let names: Vec<&str> = table
@@ -90,7 +96,10 @@ fn every_line_of_the_table_has_a_test() {
         .filter_map(|l| l.split('|').next())
         .map(str::trim)
         .collect();
-    assert_eq!(names, ["demo_autopilot", "demo_short_seed7", "arena_autopilot", "arena_custom_map", "arena_seed42"]);
+    assert_eq!(
+        names,
+        ["demo_autopilot", "demo_short_seed7", "arena_autopilot", "arena_custom_map", "arena_seed42", "hello_120"]
+    );
 }
 
 // ───────────────────────────── command-line contract ─────────────────────────────

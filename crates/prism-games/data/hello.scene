@@ -1,0 +1,16 @@
+prism scene 1
+# Hello Prism: a controllable box on the ground. The bindings and the walk/jump code are in src/hello.rs.
+
+entity ground
+  Transform position=0,200
+  Collider size=2000,80
+  RigidBody type=static friction=0.6
+  Sprite size=2000,80 color=#3A5A40 z=0
+
+entity player
+  Transform position=0,-100
+  Velocity
+  Collider size=40,40
+  RigidBody mass=1
+  Sprite size=40,40 color=#FFB703 z=5
+  CameraTarget

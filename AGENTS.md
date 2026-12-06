@@ -161,6 +161,23 @@ for _ in 0..120 {
 assert!(e.world.get::<RigidBody>(b).unwrap().on_ground);
 ```
 
+**Put the world in a text file.** Entities, prefabs and scenes can be data instead of Rust (format and every setting:
+`docs/DATA_FORMATS.md`). `prism_hello`'s whole world is `crates/prism-games/data/hello.scene`:
+
+```text
+prism scene 1
+entity ground
+  Transform position=0,200
+  Collider size=2000,80
+  RigidBody type=static friction=0.6
+  Sprite size=2000,80 color=#3A5A40
+```
+
+Load it with `let mut content = Content::new(); content.load_str("hello.scene", include_str!("hello.scene"))?;`, then
+`content.spawn_scene(&mut engine.world, "hello")?` (the scene is named after the file). A mistake in the file comes back as
+`hello.scene:3:10: unknown setting 'colour' for Sprite` with a `fix:` line. Your own component becomes loadable with
+`impl_load!(Pickup { value, spin => "spin_speed" });` and `content.component::<Pickup>("Pickup")`.
+
 **Show a component in dumps.** A component of plain fields needs one line, `impl_dump!(Health { i64 hp, f32 regen });`
 (kinds `f32`, `bool`, `i64`, `u64`, `usize`, `vec2`; `f32 regen => "regen_per_s"` renames a field), then
 `engine.dump.register::<Health>("Health")` in `Game::register_dump`. A component with enums or nested data implements
@@ -213,6 +230,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism/src/engine.rs` | `Engine`, `Scene`, the frame loop, `state_hash`, `dump_state` |
 | `crates/prism/src/harness.rs` | `Game`, the command line, headless runs, `--report` |
 | `crates/prism/src/{ecs,components,physics}.rs` | world and queries, built-in components, physics |
+| `crates/prism/src/{textfmt,content}.rs` | the text-format reader and the scene/prefab library (`Content`) |
 | `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
 | `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
 | `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |

@@ -1,5 +1,6 @@
-//! The scene of the smallest useful Prism program: a controllable box on the ground. The `prism_hello` binary
-//! runs it; it lives in the library so tests (the allocation counter) can run the same scene.
+//! The scene of the smallest useful Prism program: a controllable box on the ground. The world is the text file
+//! `data/hello.scene`; this file only adds the controls. The `prism_hello` binary runs it; it lives in the library so
+//! tests (the allocation counter) can run the same scene.
 
 use prism::harness::{CommonOptions, Game};
 use prism::prelude::*;
@@ -7,6 +8,8 @@ use prism::prelude::*;
 /// `prism_hello` as a [`Game`], so it has the same command line as the other games (`--headless`, `--frames`,
 /// `--shot`, `--report`, `--dump-state`, ...). Headless it runs two seconds (120 frames) unless told otherwise.
 pub struct HelloGame;
+
+const SCENE: &str = include_str!("../data/hello.scene");
 
 impl Game for HelloGame {
     type Options = ();
@@ -38,9 +41,10 @@ impl Default for Hello {
 
 impl Scene for Hello {
     fn on_enter(&mut self, e: &mut Engine) {
-        e.spawn_static_rect(vec2(0.0, 200.0), vec2(2000.0, 80.0), Color::from_hex(0x3A5A40), 0);
-        self.player = e.spawn_dynamic_rect(vec2(0.0, -100.0), vec2(40.0, 40.0), Color::from_hex(0xFFB703), 1.0);
-        e.world.insert(self.player, CameraTarget::default());
+        let mut content = Content::new();
+        content.load_str("hello.scene", SCENE).expect("data/hello.scene is checked by the tests");
+        content.spawn_scene(&mut e.world, "hello").expect("data/hello.scene is checked by the tests");
+        self.player = e.world.find_by_name("player").unwrap_or(NULL_ENTITY);
         e.input.bind("left", &[Key::A, Key::Left]);
         e.input.bind("right", &[Key::D, Key::Right]);
         e.input.bind("jump", &[Key::Space, Key::W, Key::Up]);
