@@ -16,6 +16,12 @@ cargo run -q -p prism-games --bin prism_demo -- \
     --report /tmp/report.json --shot 599 /tmp/last.png --dump-state /tmp/world.json
 ```
 
+The same flags work on every game binary of `prism-games`: `prism_hello` (the smallest scene: two boxes on the
+ground, no bot), `prism_demo` (platformer, has `--autopilot`) and `prism_arena` (top-down shooter, has `--autopilot`,
+also `--map FILE`). `prism_bench` is the benchmark tool, not a game. `--autopilot` on a game without a bot is accepted
+and does nothing, although the report still says `"autopilot": true`. A cold `cargo build` takes about 1.5 minutes and
+a cold `cargo test --workspace` about 2.5; that is compiling, not a hang.
+
 * **`/tmp/report.json`** says whether the run passed (`"status": "pass"`), its exit code, both hashes, which
   screenshots were taken and every problem found (`"problems": []` when there are none). Read this first.
 * **`/tmp/world.json`** is every live entity with its components (position, velocity, collider, sprite, ...) and the
@@ -25,7 +31,8 @@ cargo run -q -p prism-games --bin prism_demo -- \
 
 Exit codes: `0` ok, `1` fatal error (for example a file could not be written), `2` the game's own check failed,
 `3` not deterministic, `4` state hash differs from `--expect-state-hash`, `64` bad command line, bad input script or
-bad map. Errors look like `file:line:column: what is wrong` followed by `fix: what to do`; do what the fix line says.
+bad map. Errors from the command line, input scripts and maps look like `file:line:column: what is wrong` followed by
+`fix: what to do`; do what the fix line says. (A failing `cargo test` assertion is plain Rust: read the line it names.)
 
 ### Flags every game has
 
@@ -126,6 +133,40 @@ assert_eq!(run_game_with_args::<WalkerGame>(&args), 0);
 To add a binary: a one-line `src/bin/<name>.rs` that calls `run_game`, and a `[[bin]]` entry in
 `crates/prism-games/Cargo.toml`.
 
+## Common tasks
+
+**A box.** `engine.spawn_static_rect(pos, size, color, z)` makes a fixed solid (`Transform`, `Collider`, fixed
+`RigidBody` with friction 0.6, `Sprite`). `engine.spawn_dynamic_rect(pos, size, color, mass)` makes a body that falls,
+collides, can be pushed by another dynamic body and stood on (`Transform`, `Velocity`, `Collider`, dynamic `RigidBody`,
+`Sprite` at z 5). Both are already hashed. For anything else (a trigger, a one-way platform, a circle) start from one of
+them and change its `Collider` or `RigidBody` fields.
+
+**Test a scene without the harness.** Build an engine with the software renderer, install the scene, step it one fixed
+step per call, and look at the world. Scripted keys are the same events `--input` replays.
+
+```rust
+use prism::prelude::*;
+
+struct Empty;
+impl Scene for Empty {}
+
+let mut e = Engine::new(EngineConfig { backend: Backend::Software, ..EngineConfig::default() }).unwrap();
+e.set_scene(Box::new(Empty));
+e.spawn_static_rect(vec2(0.0, 200.0), vec2(2000.0, 80.0), Color::from_hex(0x3A5A40), 0);
+let b = e.spawn_dynamic_rect(vec2(0.0, 100.0), vec2(40.0, 40.0), Color::from_hex(0xE63946), 1.0);
+e.set_input_script(vec![ScriptedKey { frame: 3, key: Key::D, down: true }]);
+for _ in 0..120 {
+    e.step(0.0); // exactly one fixed step
+}
+assert!(e.world.get::<RigidBody>(b).unwrap().on_ground);
+```
+
+**Changing an example game.** Besides the goldens, two test files pin the example scenes:
+`crates/prism-games/tests/agent_tools.rs` checks facts about the `prism_hello` dump (for example its entity count) and
+`crates/prism-games/tests/alloc_free.rs` requires zero heap allocations per frame in hello, demo and arena. If you add
+entities on purpose, updating the number in `agent_tools.rs` is correct; if `alloc_free` fails, that is a real
+regression: fix the code, not the test.
+
 ## Rules that keep it deterministic
 
 Break these and the golden tests fail, or worse, pass on your machine only.
@@ -134,10 +175,13 @@ Break these and the golden tests fail, or worse, pass on your machine only.
    `prism::types::{minf, maxf, clampf}`, not `f32::min/max/clamp`.
 2. Never iterate a `HashMap` or `HashSet` in code that affects the simulation without sorting first.
 3. Never read the clock, thread ids or addresses in simulation code. Randomness comes from `engine.rng` only.
-4. Components that change the simulation: `engine.world.track::<T>(|c, h| h.add_float(c.x))` in `on_enter`. Plain
-   scene fields: `Scene::on_hash`.
-5. Do not change the numbers in `crates/prism-games/tests/golden/runs.txt` to make a test pass. A changed golden
-   is either an intended gameplay change (re-record with `scripts/update_goldens.sh` and say why in the commit)
+4. Components of your own that change the simulation: `engine.world.track::<T>(|c, h| h.add_float(c.x))` in
+   `on_enter`. Plain scene fields: `Scene::on_hash`. The engine already hashes `Transform`, `Velocity`, `Collider`,
+   `RigidBody`, `Lifetime` and `Tilemap`, so anything built from the spawn helpers needs nothing more. `Sprite` is
+   presentation and is deliberately not hashed.
+5. Do not change the numbers in `crates/prism-games/tests/golden/runs.txt` to make a test pass. It holds five runs,
+   all of `prism_demo` and `prism_arena`; `prism_hello` is not in it, so changing the hello scene cannot move a
+   golden. A changed golden is either an intended gameplay change (re-record with `scripts/update_goldens.sh` and say why in the commit)
    or a determinism bug.
 6. `unsafe` exists only in `crates/prism/src/ecs.rs`. Do not add it elsewhere. Do not add
    dependencies without asking.
@@ -166,7 +210,8 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism/src/{ecs,components,physics}.rs` | world and queries, built-in components, physics |
 | `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
 | `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
-| `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line |
+| `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |
+| `crates/prism-games/tests/{golden,agent_tools,alloc_free}.rs` | the golden runner; end-to-end tests of the command-line tools; the zero-allocation check |
 | `docs/DETERMINISM.md`, `docs/PHYSICS.md`, `docs/RENDERING.md` | the contracts in detail |
 | `docs/ROADMAP_STATUS.md` | what is done and what is not (and what is UNVERIFIED) |
 
@@ -175,7 +220,9 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace            # includes every golden run
+cargo test --workspace --no-fail-fast   # includes every golden run; without the flag the first failing test
+                                        # binary stops the rest, so a later failure can hide behind an earlier one
 ```
 
-All three must pass. Say what you ran and what you could not run.
+All three must pass. `rustfmt` does not reflow comments: keep lines within the 120 columns of `rustfmt.toml` by hand.
+Say what you ran and what you could not run.

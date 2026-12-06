@@ -443,7 +443,12 @@ fn hello_has_the_same_command_line_as_the_games() {
     assert!(json.contains("\"game\": \"prism_hello\"") && json.contains("\"deterministic\": true"), "{json}");
     let world = std::fs::read_to_string(&dump).unwrap();
     assert_eq!(validate(&world), Ok(()), "{world}");
-    assert!(world.contains("\"CameraTarget\"") && world.contains("\"entity_count\": 2"), "{world}");
+    assert!(world.contains("\"CameraTarget\""), "the hello dump lost its CameraTarget component:\n{world}");
+    assert!(
+        world.contains("\"entity_count\": 2"),
+        "hello is expected to hold 2 entities (ground and player). If you added or removed one on purpose, update this \
+         number; the dump follows:\n{world}"
+    );
 
     let bad = Command::new(env!("CARGO_BIN_EXE_prism_hello")).arg("--frmes").output().unwrap();
     assert_eq!(bad.status.code(), Some(64));
