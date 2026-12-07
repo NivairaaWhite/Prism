@@ -6,6 +6,7 @@
 use prism::assets::{AssetSource, DirSource, MemorySource};
 use prism::diag::ParseError;
 use prism::harness::{CommonOptions, Game, GameCli};
+use prism::pak::PakSource;
 use prism::prelude::*;
 
 /// The game's files, in the order they must load (the scene uses the prefabs). They are inside the program, so it
@@ -33,13 +34,19 @@ impl Game for HelloGame {
     const DEFAULT_FRAMES: i32 = 120;
 
     fn add_options(cli: &mut GameCli<HelloOptions>) {
-        cli.text("--data", "DIR", "read the game's files from DIR and reload them when they change", |o, dir| {
-            o.data = Some(dir);
-        });
+        cli.text(
+            "--data",
+            "DIR",
+            "read the game's files from DIR (and reload them when they change) or from a .pak file",
+            |o, dir| {
+                o.data = Some(dir);
+            },
+        );
     }
 
     fn make_scene(_: &CommonOptions, opts: &HelloOptions) -> Result<Box<dyn Scene>, String> {
         let hello = match &opts.data {
+            Some(pak) if pak.ends_with(".pak") => PakSource::open(pak).and_then(|p| Hello::from_source(p, false)),
             Some(dir) => Hello::from_source(DirSource::new(dir), true),
             None => Hello::from_source(embedded(), false),
         };
@@ -111,6 +118,7 @@ impl Scene for Hello {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prism::pak::pack;
 
     fn engine() -> Engine {
         let cfg =
@@ -136,6 +144,20 @@ mod tests {
         assert_eq!(e.world.len(), 2, "the ground and the box");
         e.input.set_key(Key::Space, true);
         assert!(e.input.action_down("jump"), "the input map is bound");
+    }
+
+    /// The same game from loose files, from inside the program, and from one `.pak`: one simulation.
+    #[test]
+    fn a_pak_runs_the_same_game_as_the_embedded_files() {
+        let run = |hello: Hello| {
+            let mut e = engine();
+            e.set_scene(Box::new(hello));
+            frames(&mut e, 120);
+            e.state_hash()
+        };
+        let files = FILES.iter().map(|(n, t)| ((*n).to_owned(), t.as_bytes().to_vec())).collect();
+        let pak = PakSource::from_bytes("hello.pak", pack("hello.pak", files).unwrap()).unwrap();
+        assert_eq!(run(Hello::from_source(pak, false).unwrap()), run(Hello::new()));
     }
 
     /// The point of M5.2 end to end: a loose file edited while the game runs changes the running game, and the game

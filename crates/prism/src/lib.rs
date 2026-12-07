@@ -27,6 +27,7 @@ pub mod input;
 pub mod jobs;
 pub mod json;
 pub mod pacing;
+pub mod pak;
 pub mod particles;
 pub mod physics;
 pub mod quality;

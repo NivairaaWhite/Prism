@@ -232,7 +232,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism/src/engine.rs` | `Engine`, `Scene`, the frame loop, `state_hash`, `dump_state` |
 | `crates/prism/src/harness.rs` | `Game`, the command line, headless runs, `--report` |
 | `crates/prism/src/{ecs,components,physics}.rs` | world and queries, built-in components, physics |
-| `crates/prism/src/{textfmt,content,assets}.rs` | the text-format reader, the scene/prefab library (`Content`), file sources and change polling |
+| `crates/prism/src/{textfmt,content,assets,pak}.rs` | the text-format reader, the scene/prefab library (`Content`), file sources and change polling, the `.pak` format (tool: `prism_pack`) |
 | `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
 | `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
 | `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |

@@ -12,6 +12,19 @@ const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
 const P3: u64 = 0x1656_67B1_9E37_79F9;
 const P4: u64 = 0x85EB_CA77_C2B2_AE63;
 
+/// Where a standard FNV-1a hash starts.
+pub const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
+
+/// FNV-1a, 64 bits: feed it bytes, starting from [`FNV_START`] (or the result of an earlier call). It is the checksum
+/// of `.pak` files, and simple enough to write again in any language.
+pub fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01B3);
+    }
+    h
+}
+
 #[derive(Clone, Debug)]
 pub struct StateHasher {
     h: u64,
@@ -150,6 +163,15 @@ mod tests {
             b.add_bytes(&bytes);
             assert_eq!(a.value(), b.value(), "len {len}");
         }
+    }
+
+    #[test]
+    fn fnv1a_matches_the_published_values() {
+        // From the FNV reference test suite (64-bit FNV-1a); `.pak` files are checksummed with this.
+        assert_eq!(fnv1a(FNV_START, b""), 0xCBF2_9CE4_8422_2325);
+        assert_eq!(fnv1a(FNV_START, b"a"), 0xAF63_DC4C_8601_EC8C);
+        assert_eq!(fnv1a(FNV_START, b"foobar"), 0x8594_4171_F739_67E8);
+        assert_eq!(fnv1a(fnv1a(FNV_START, b"foo"), b"bar"), fnv1a(FNV_START, b"foobar"), "it can be fed in pieces");
     }
 
     #[test]

@@ -7,6 +7,8 @@ use std::fmt;
 use std::io::Cursor;
 use std::path::Path;
 
+use crate::hash::fnv1a;
+
 /// Decoded images larger than this are refused (a hostile header must not allocate gigabytes).
 const MAX_DECODED_BYTES: usize = 256 << 20;
 
@@ -109,16 +111,10 @@ impl Image {
 
     /// FNV-1a over the dimensions (little-endian `i32`s) and the pixel bytes (determinism tests).
     pub fn hash(&self) -> u64 {
-        let mut h: u64 = 1_469_598_103_934_665_603;
-        let mut mix = |b: u8| {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(1_099_511_628_211);
-        };
-        for v in [self.width, self.height] {
-            v.to_le_bytes().into_iter().for_each(&mut mix);
-        }
-        self.pixels.iter().copied().for_each(&mut mix);
-        h
+        let size = [self.width, self.height].map(i32::to_le_bytes);
+        // Not the standard FNV start value (a digit short): kept as it was, because frame hashes are quoted in the
+        // goldens, the docs and every run report.
+        fnv1a(fnv1a(fnv1a(1_469_598_103_934_665_603, &size[0]), &size[1]), &self.pixels)
     }
 
     /// Encodes as an 8-bit RGBA PNG.
@@ -219,6 +215,9 @@ mod tests {
         b.set_pixel(1, 1, 0xFF00_00FE);
         assert_ne!(a.hash(), b.hash());
         assert_ne!(Image::new(2, 4, 0).hash(), Image::new(4, 2, 0).hash());
+        // Pinned from a separate implementation of the algorithm in the doc comment: frame hashes are quoted everywhere.
+        let img = Image { width: 2, height: 1, pixels: vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88] };
+        assert_eq!(img.hash(), 0xCE5A_A597_834E_6598);
     }
 
     #[test]

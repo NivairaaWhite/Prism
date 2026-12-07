@@ -1390,6 +1390,18 @@ spawn hero name=b at=30,40 Sprite.color=#0000FF
         assert!(e.message.contains("not in this set"), "{e}");
     }
 
+    /// `include_bytes!` is how a picture gets into the program: a `MemorySource` of it loads like a loose file.
+    #[test]
+    fn a_picture_inside_the_program_loads_like_a_loose_one() {
+        let mut inside = MemorySource::new();
+        inside.insert("art/shot.png", include_bytes!("../../../docs/img/platformer.png"));
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(inside);
+        assert_ne!(c.load_texture(&mut e, "shot", "art/shot.png").unwrap(), 0);
+        assert!(c.reload_now(&mut e).reloaded.is_empty(), "bytes inside the program never change");
+        assert!(c.load_texture(&mut e, "x", "art/shoot.png").unwrap_err().fix.contains("art/shot.png"));
+    }
+
     #[test]
     fn an_edited_input_map_rebinds_the_actions() {
         let files = Files::default();

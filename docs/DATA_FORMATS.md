@@ -155,6 +155,50 @@ Spawning from data allocates, so things that appear every frame (bullets, partic
 
 `prism_hello --data crates/prism-games/data` runs the hello game from loose files: edit `hello.prefab` while it runs.
 
+## Shipping the files: `include_bytes!` and `.pak`
+
+The same files can reach the game three ways. All three are an `AssetSource`, so `content.load_file(...)` and
+`content.load_texture(...)` work the same and nothing else in the game changes.
+
+| where the files are | how | edits show while running | use it for |
+|---|---|---|---|
+| loose in a folder | `DirSource::new("data")` | yes (debug builds) | making the game |
+| inside the program | `MemorySource` filled with `include_str!` / `include_bytes!` | no | one small `.exe` with nothing beside it |
+| in one `.pak` file | `PakSource::open("game.pak")` | no | shipping a folder of many files as one |
+
+Inside the program (`prism_hello` does this for its three files; `include_str!`/`include_bytes!` paths are relative to
+the Rust file that names them, and cargo rebuilds when the file changes):
+
+```rust
+let mut files = MemorySource::new();
+files.insert("level1.scene", include_str!("../data/level1.scene"));
+files.insert("art/hero.png", include_bytes!("../data/art/hero.png"));
+content.set_source(files);
+```
+
+A `.pak` is made by the pack tool and can itself be put inside the program:
+
+```text
+cargo run -p prism --bin prism_pack -- pack crates/prism-games/data hello.pak
+cargo run -p prism --bin prism_pack -- check hello.pak
+cargo run -p prism-games --bin prism_hello -- --data hello.pak
+```
+
+```rust
+let pak = PakSource::open("game.pak")?;                                          // beside the program, or
+let pak = PakSource::from_bytes("game.pak", include_bytes!("../game.pak"))?;     // inside it
+content.set_source(pak);
+```
+
+`pack` writes every file under the folder (names starting with `.` and symbolic links are left out), sorted by name and
+with no dates, so the same folder always gives the same bytes. `check` lists the files with their checksums. Opening a
+pak verifies every checksum once, and a pak that is cut short, damaged, of a newer version or hand-edited in the index
+is refused with a message and a `fix:` line, so the game never starts on half a file. The checksum finds accidents; it
+is not a signature, and a pak is not protected against someone who edits it on purpose. The format is a table in the
+module docs of `crates/prism/src/pak.rs` (small enough to write a packer in another language), and a test builds a pak
+by hand from that table. A pak is read into memory whole, and the `.pak` source never changes, so there is nothing to
+reload.
+
 ## Making your own component loadable
 
 One line next to the struct, which needs a `Default`:
