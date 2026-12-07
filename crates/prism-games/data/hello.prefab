@@ -1,0 +1,15 @@
+prism prefab 1
+# What the two things in Hello Prism look like. Run `prism_hello --data crates/prism-games/data`, edit this file,
+# and the change shows within a second. Where they start is in hello.scene; what the box does is in src/hello.rs.
+
+prefab ground
+  Collider size=2000,80
+  RigidBody type=static friction=0.6
+  Sprite size=2000,80 color=#3A5A40 z=0
+
+prefab player
+  Velocity
+  Collider size=40,40
+  RigidBody mass=1
+  Sprite size=40,40 color=#FFB703 z=5
+  CameraTarget

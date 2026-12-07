@@ -174,7 +174,9 @@ entity ground
 ```
 
 Load it with `let mut content = Content::new(); content.load_str("hello.scene", include_str!("hello.scene"))?;`, then
-`content.spawn_scene(&mut engine.world, "hello")?` (the scene is named after the file). A mistake in the file comes back as
+`content.spawn_scene(&mut engine.world, "hello")?` (the scene is named after the file). To edit while the game runs, use
+`content.set_source(DirSource::new("data"))`, `load_file(name)` and `content.poll(engine)` in `on_update` (see "Loose
+files and hot reload" in the same page; `prism_hello --data DIR` does this). A mistake in the file comes back as
 `hello.scene:3:10: unknown setting 'colour' for Sprite` with a `fix:` line. Your own component becomes loadable with
 `impl_load!(Pickup { value, spin => "spin_speed" });` and `content.component::<Pickup>("Pickup")`.
 
@@ -230,7 +232,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism/src/engine.rs` | `Engine`, `Scene`, the frame loop, `state_hash`, `dump_state` |
 | `crates/prism/src/harness.rs` | `Game`, the command line, headless runs, `--report` |
 | `crates/prism/src/{ecs,components,physics}.rs` | world and queries, built-in components, physics |
-| `crates/prism/src/{textfmt,content}.rs` | the text-format reader and the scene/prefab library (`Content`) |
+| `crates/prism/src/{textfmt,content,assets}.rs` | the text-format reader, the scene/prefab library (`Content`), file sources and change polling |
 | `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
 | `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
 | `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |

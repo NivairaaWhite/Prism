@@ -28,11 +28,15 @@
 //! registered before the file, and every error in the file is reported when it is loaded, not when it is first used.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use crate::animation::{AnimClip, Animator, Clips};
+use crate::assets::{AssetSource, HotReload};
 use crate::components::*;
 use crate::diag::ParseError;
 use crate::ecs::{Entity, World};
+use crate::engine::Engine;
+use crate::image::Image;
 use crate::input::{Input, Key};
 use crate::textfmt::{Doc, Fields, Line, Pair, Tok, expect_words, one_of};
 use crate::types::{BlendMode, IRect, TextureId, Vec2, vec2};
@@ -75,11 +79,40 @@ pub struct Spec {
     pub pairs: Vec<Pair>,
 }
 
+/// Two lines are equal when they say the same thing; where in which file does not matter.
+impl PartialEq for Spec {
+    fn eq(&self, other: &Spec) -> bool {
+        let words = |s: &Spec| s.pairs.iter().map(|p| (p.key.text.clone(), p.val.text.clone())).collect::<Vec<_>>();
+        self.name.text == other.name.text && words(self) == words(other)
+    }
+}
+
 /// What to build for one entity: its name and its component lines, in order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EntityDef {
     pub name: String,
     pub specs: Vec<Spec>,
+    /// Set for an instance of a prefab.
+    pub from: Option<PrefabRef>,
+}
+
+/// Put on every entity made from a prefab: which one, and the changes its `spawn` line made. This is how a reload finds
+/// the live instances to update.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrefabRef {
+    pub prefab: String,
+    pub changes: Vec<Pair>,
+}
+
+/// What a reload did.
+#[derive(Debug, Default)]
+pub struct Reload {
+    /// Files that were read and applied.
+    pub reloaded: Vec<String>,
+    /// Files that changed but could not be applied. The game keeps running with what it had.
+    pub errors: Vec<ParseError>,
+    /// Watched files `Content` does not know how to apply (a game's own map, say): the game handles these.
+    pub other: Vec<String>,
 }
 
 /// Friction and bounce by name (`RigidBody material=ice`). A value the file leaves out keeps the body's own.
@@ -164,6 +197,13 @@ pub struct Content {
     animators: Named<AnimatorDef>,
     scenes: BTreeMap<String, Vec<EntityDef>>,
     inputmaps: BTreeMap<String, Vec<(String, Vec<Key>)>>,
+    /// Where `load_file` reads from, and what hot reload polls.
+    source: Option<Box<dyn AssetSource>>,
+    hot: HotReload,
+    /// Poll the source for edits in [`poll`](Content::poll). On in debug builds, off in release builds.
+    pub hot_reload: bool,
+    texture_files: BTreeMap<String, TextureId>,
+    bound_inputs: Vec<String>,
 }
 
 impl Default for Content {
@@ -185,6 +225,11 @@ impl Content {
             animators: Named(BTreeMap::new()),
             scenes: BTreeMap::new(),
             inputmaps: BTreeMap::new(),
+            source: None,
+            hot: HotReload::default(),
+            hot_reload: cfg!(debug_assertions),
+            texture_files: BTreeMap::new(),
+            bound_inputs: Vec::new(),
         };
         c.component::<Transform>("Transform");
         c.component::<Velocity>("Velocity");
@@ -260,7 +305,7 @@ impl Content {
                         let all = prefabs.iter().map(|(n, _)| n.text.as_str()).chain(self.prefabs.keys());
                         return Err(name.error(format!("no prefab named '{}'", name.text), one_of(&name.text, all)));
                     };
-                    let def = with_overrides(prefab, &Pair::parse_all(&head.toks[2..])?)?;
+                    let def = with_overrides(&name.text, prefab, &Pair::parse_all(&head.toks[2..])?)?;
                     self.check(&def)?;
                     entities.push(def);
                 }
@@ -293,7 +338,7 @@ impl Content {
             }
             specs.push(Spec { name: word.clone(), pairs: Pair::parse_all(&line.toks[1..])? });
         }
-        Ok(EntityDef { name: name.to_owned(), specs })
+        Ok(EntityDef { name: name.to_owned(), specs, from: None })
     }
 
     fn unknown_component(&self, word: &Tok) -> ParseError {
@@ -383,18 +428,25 @@ impl Content {
         if !def.name.is_empty() {
             world.set_name(e, def.name.as_str());
         }
+        if let Some(from) = &def.from {
+            world.insert(e, from.clone());
+        }
         for spec in &def.specs {
-            let Some((_, load)) = self.loaders.iter().find(|(n, _)| *n == spec.name.text) else {
-                world.destroy(e);
-                return Err(self.unknown_component(&spec.name));
-            };
-            let mut fields = Fields::new(&spec.name.text, &spec.name, &spec.pairs);
-            if let Err(err) = load(&mut fields, self, world, e) {
+            if let Err(err) = self.apply_spec(world, e, spec) {
                 world.destroy(e);
                 return Err(err);
             }
         }
         Ok(e)
+    }
+
+    /// Builds one component line and puts it on `e` (replacing the component it already has).
+    fn apply_spec(&self, world: &mut World, e: Entity, spec: &Spec) -> Result<(), ParseError> {
+        let Some((_, load)) = self.loaders.iter().find(|(n, _)| *n == spec.name.text) else {
+            return Err(self.unknown_component(&spec.name));
+        };
+        let mut fields = Fields::new(&spec.name.text, &spec.name, &spec.pairs);
+        load(&mut fields, self, world, e)
     }
 
     /// Creates every entity of the scene loaded from `<name>.scene`, in file order. On error nothing is left behind.
@@ -421,15 +473,163 @@ impl Content {
         let Some(prefab) = self.prefabs.get(name) else { return Err(unknown("prefab", name, self.prefabs.keys())) };
         let pairs: Vec<Pair> =
             changes.iter().map(|(k, v)| Pair { key: Tok::synthetic(k), val: Tok::synthetic(v) }).collect();
-        self.spawn(world, &with_overrides(prefab, &pairs)?)
+        self.spawn(world, &with_overrides(name, prefab, &pairs)?)
     }
 
     /// Binds every action of the input map loaded from `<name>.inputmap` (a later call rebinds).
-    pub fn bind_inputs(&self, input: &mut Input, name: &str) -> Result<(), ParseError> {
+    pub fn bind_inputs(&mut self, input: &mut Input, name: &str) -> Result<(), ParseError> {
         let Some(actions) = self.inputmaps.get(name) else {
             return Err(unknown("input map", name, self.inputmaps.keys().map(String::as_str)));
         };
         actions.iter().for_each(|(action, keys)| input.bind(action, keys));
+        if !self.bound_inputs.iter().any(|n| n == name) {
+            self.bound_inputs.push(name.to_owned()); // a reload of its file rebinds it
+        }
+        Ok(())
+    }
+
+    // ───────────────────────── loose files and hot reload ─────────────────────────
+
+    /// Where [`load_file`](Content::load_file) and [`load_texture`](Content::load_texture) read from.
+    pub fn set_source(&mut self, source: impl AssetSource + 'static) {
+        self.source = Some(Box::new(source));
+    }
+
+    fn source(&self) -> Result<&dyn AssetSource, ParseError> {
+        self.source.as_deref().ok_or_else(|| {
+            ParseError::whole(
+                "content",
+                "has no source of files",
+                "call content.set_source(DirSource::new(\"data\")) first",
+            )
+        })
+    }
+
+    /// Reads `name` from the source and loads it as [`load_str`](Content::load_str) does, then watches it for edits.
+    pub fn load_file(&mut self, name: &str) -> Result<(), ParseError> {
+        let text = self.source()?.read_text(name)?;
+        self.load_str(name, &text)?;
+        self.watch(name);
+        Ok(())
+    }
+
+    /// Watches a file for edits without loading it: [`poll`](Content::poll) lists it in `Reload::other` when it
+    /// changes, for the game to handle (an ASCII map, say).
+    pub fn watch(&mut self, name: &str) {
+        if let Some(source) = &self.source {
+            self.hot.watch(source.as_ref(), name);
+        }
+    }
+
+    /// Reads a PNG from the source, uploads it, and registers it as texture `name` for `Sprite texture=NAME`.
+    /// An edit to the file later replaces the pixels of the same texture, so every sprite using it changes at once.
+    pub fn load_texture(&mut self, e: &mut Engine, name: &str, file: &str) -> Result<TextureId, ParseError> {
+        let img = decode(file, &self.source()?.read(file)?)?;
+        let id = e.add_texture(&img);
+        if id == 0 {
+            return Err(ParseError::whole(
+                file,
+                "could not be uploaded as a texture",
+                "is it larger than the renderer allows?",
+            ));
+        }
+        self.textures.insert(name.to_owned(), id);
+        self.texture_files.insert(file.to_owned(), id);
+        self.watch(file);
+        Ok(id)
+    }
+
+    /// Call once per frame from `Scene::on_update` (never from a fixed update: the simulation does not read files).
+    /// At most four times a second, and only when [`hot_reload`](Content::hot_reload) is on, it checks the watched
+    /// files and applies the ones that changed. Cheap when nothing changed.
+    pub fn poll(&mut self, e: &mut Engine) -> Reload {
+        if !self.hot_reload {
+            return Reload::default();
+        }
+        let Some(source) = self.source.take() else { return Reload::default() };
+        let changed = self.hot.poll(source.as_ref(), Instant::now());
+        let out = self.reload_files(e, source.as_ref(), changed);
+        self.source = Some(source);
+        out
+    }
+
+    /// Like [`poll`](Content::poll) but right now, whatever [`hot_reload`](Content::hot_reload) says (a "reload" key, tests).
+    pub fn reload_now(&mut self, e: &mut Engine) -> Reload {
+        let Some(source) = self.source.take() else { return Reload::default() };
+        let changed = self.hot.changed(source.as_ref());
+        let out = self.reload_files(e, source.as_ref(), changed);
+        self.source = Some(source);
+        out
+    }
+
+    fn reload_files(&mut self, e: &mut Engine, source: &dyn AssetSource, names: Vec<String>) -> Reload {
+        let mut out = Reload::default();
+        for name in names {
+            let result = if let Some(&id) = self.texture_files.get(&name) {
+                reload_texture(e, source, &name, id)
+            } else if name.rsplit_once('.').is_some_and(|(_, ext)| FILE_EXTENSIONS.contains(&ext)) {
+                self.reload_text(e, source, &name)
+            } else {
+                out.other.push(name);
+                continue;
+            };
+            match result {
+                Ok(()) => out.reloaded.push(name),
+                Err(err) => {
+                    eprintln!("{err}");
+                    out.errors.push(err);
+                }
+            }
+        }
+        out
+    }
+
+    /// Loads the new text. Nothing is spawned or moved: prefab instances already in the world get the components whose
+    /// line changed (not `Transform` or `Velocity`, which hold the game's state), and a rebound input map takes effect.
+    fn reload_text(&mut self, e: &mut Engine, source: &dyn AssetSource, name: &str) -> Result<(), ParseError> {
+        let text = source.read_text(name)?;
+        let before: Vec<(String, EntityDef)> =
+            self.prefabs.0.iter().map(|(k, (_, d))| (k.clone(), d.clone())).collect();
+        self.load_str(name, &text)?;
+        let mut first_error = None;
+        for (prefab, old) in before {
+            let Some(new) = self.prefabs.get(&prefab).filter(|new| **new != old) else { continue };
+            let mut live = Vec::new();
+            e.world.each_ref::<&PrefabRef>(|ent, r| {
+                if r.prefab == prefab {
+                    live.push((ent, r.clone()));
+                }
+            });
+            for (ent, r) in live {
+                if let Err(err) = self.refresh_instance(&mut e.world, ent, &r, &old, new) {
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        let stem = stem(name);
+        if name.ends_with(".inputmap") && self.bound_inputs.contains(&stem) {
+            self.bind_inputs(&mut e.input, &stem)?;
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Re-applies, to one live instance, the component lines the new prefab changed.
+    fn refresh_instance(
+        &self,
+        world: &mut World,
+        ent: Entity,
+        r: &PrefabRef,
+        old: &EntityDef,
+        new: &EntityDef,
+    ) -> Result<(), ParseError> {
+        let old = with_overrides(&r.prefab, old, &r.changes)?;
+        let new = with_overrides(&r.prefab, new, &r.changes)?;
+        for spec in &new.specs {
+            let state = matches!(spec.name.text.as_str(), "Transform" | "Velocity");
+            if !state && !old.specs.contains(spec) {
+                self.apply_spec(world, ent, spec)?;
+            }
+        }
         Ok(())
     }
 
@@ -447,6 +647,23 @@ impl Content {
 
     pub fn prefab_names(&self) -> impl Iterator<Item = &str> {
         self.prefabs.keys()
+    }
+}
+
+/// The file extensions [`Content::load_file`] data goes by; a change to one of these is applied by a reload.
+const FILE_EXTENSIONS: &[&str] = &["scene", "prefab", "clips", "inputmap", "materials"];
+
+fn decode(file: &str, bytes: &[u8]) -> Result<Image, ParseError> {
+    Image::decode_png(bytes)
+        .map_err(|err| ParseError::whole(file, format!("is not a readable PNG: {err}"), "save it as a PNG again"))
+}
+
+fn reload_texture(e: &mut Engine, source: &dyn AssetSource, file: &str, id: TextureId) -> Result<(), ParseError> {
+    let img = decode(file, &source.read(file)?)?;
+    if e.renderer.update_texture(id, &img) {
+        Ok(())
+    } else {
+        Err(ParseError::whole(file, "its texture no longer exists in the renderer", "restart the game"))
     }
 }
 
@@ -527,8 +744,9 @@ fn expect_clip_shape(line: &Line) -> Result<(), ParseError> {
 }
 
 /// A copy of `prefab` with the changes of a `spawn` line applied: `name=`, `at=` and `Component.setting=value`.
-fn with_overrides(prefab: &EntityDef, changes: &[Pair]) -> Result<EntityDef, ParseError> {
+fn with_overrides(name: &str, prefab: &EntityDef, changes: &[Pair]) -> Result<EntityDef, ParseError> {
     let mut def = prefab.clone();
+    def.from = Some(PrefabRef { prefab: name.to_owned(), changes: changes.to_vec() });
     for p in changes {
         let key = p.key.text.as_str();
         let (component, setting) = match key {
@@ -1021,5 +1239,221 @@ animator hero columns=8 frame=16,24 origin=4,2
         assert_eq!(bad("material x frction=1\n").fix, "did you mean `friction`?");
         assert!(bad("material\n").message.contains("needs a name"));
         assert!(bad("material a\nmaterial a\n").message.contains("defined twice"));
+    }
+
+    // ───────── loose files and hot reload ─────────
+
+    use crate::assets::{DirSource, MemorySource, Stamp};
+    use crate::engine::EngineConfig;
+    use crate::image::Image;
+    use crate::renderer::Backend;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// A set of in-memory files the test can keep editing after `Content` has taken a handle.
+    #[derive(Clone, Default)]
+    struct Files(Rc<RefCell<MemorySource>>);
+
+    impl Files {
+        fn put(&self, name: &str, bytes: impl Into<Vec<u8>>) {
+            self.0.borrow_mut().insert(name, bytes);
+        }
+    }
+
+    impl AssetSource for Files {
+        fn read(&self, name: &str) -> Result<Vec<u8>, ParseError> {
+            self.0.borrow().read(name)
+        }
+        fn stamp(&self, name: &str) -> Option<Stamp> {
+            self.0.borrow().stamp(name)
+        }
+    }
+
+    fn soft_engine() -> Engine {
+        let clear_color = Color::new(0.0, 0.0, 0.0, 1.0);
+        let cfg = EngineConfig {
+            backend: Backend::Software,
+            width: 64,
+            height: 36,
+            vsync: false,
+            clear_color,
+            ..EngineConfig::default()
+        };
+        Engine::new(cfg).unwrap()
+    }
+
+    const HERO: &str = "prism prefab 1
+prefab hero
+  Transform position=0,0
+  Sprite size=10,10 color=#FF0000
+  Lifetime seconds=50
+";
+    const LEVEL: &str = "prism scene 1
+spawn hero name=a at=10,20
+spawn hero name=b at=30,40 Sprite.color=#0000FF
+";
+
+    #[test]
+    fn an_edited_prefab_updates_live_instances_but_not_their_state() {
+        let files = Files::default();
+        files.put("hero.prefab", HERO);
+        files.put("level.scene", LEVEL);
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(files.clone());
+        c.load_file("hero.prefab").unwrap();
+        c.load_file("level.scene").unwrap();
+        let made = c.spawn_scene(&mut e.world, "level").unwrap();
+        let (a, b) = (made[0], made[1]);
+        e.world.get_mut::<Transform>(a).unwrap().position = vec2(99.0, 98.0); // the game moved it
+        e.world.get_mut::<Lifetime>(a).unwrap().remaining = 7.0; // ... and ticked it down
+
+        files.put("hero.prefab", HERO.replace("#FF0000", "#00FF00").replace("size=10,10", "size=12,12"));
+        let r = c.reload_now(&mut e);
+        assert_eq!(
+            (r.reloaded.as_slice(), r.errors.len(), r.other.len()),
+            (["hero.prefab".to_owned()].as_slice(), 0, 0)
+        );
+        let sprite =
+            |e: &Engine, ent| (e.world.get::<Sprite>(ent).unwrap().color, e.world.get::<Sprite>(ent).unwrap().size);
+        assert_eq!(sprite(&e, a), (Color::from_hex(0x00FF00), vec2(12.0, 12.0)), "the changed line is applied");
+        assert_eq!(e.world.get::<Transform>(a).unwrap().position, vec2(99.0, 98.0), "where it is stays");
+        assert_eq!(e.world.get::<Lifetime>(a).unwrap().remaining, 7.0, "a line that did not change is not re-applied");
+        assert_eq!(
+            sprite(&e, b),
+            (Color::from_hex(0x0000FF), vec2(12.0, 12.0)),
+            "a spawn line's own change still wins"
+        );
+        assert!(c.reload_now(&mut e).reloaded.is_empty(), "nothing changed since");
+
+        // New spawns use the new prefab too.
+        let c2 = c.spawn_prefab(&mut e.world, "hero", &[]).unwrap();
+        assert_eq!(sprite(&e, c2).1, vec2(12.0, 12.0));
+    }
+
+    #[test]
+    fn a_bad_edit_is_reported_and_changes_nothing() {
+        let files = Files::default();
+        files.put("hero.prefab", HERO);
+        files.put("level.scene", LEVEL);
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(files.clone());
+        ["hero.prefab", "level.scene"].iter().for_each(|f| c.load_file(f).unwrap());
+        let a = c.spawn_scene(&mut e.world, "level").unwrap()[0];
+
+        files.put("hero.prefab", HERO.replace("color=#FF0000", "colour=#00FF00"));
+        let r = c.reload_now(&mut e);
+        assert!(r.reloaded.is_empty() && r.errors.len() == 1, "{r:?}");
+        assert!(r.errors[0].to_string().starts_with("hero.prefab:4:"), "{}", r.errors[0]);
+        assert_eq!(e.world.get::<Sprite>(a).unwrap().color, Color::from_hex(0xFF0000), "the old look stays");
+        let again = c.spawn_prefab(&mut e.world, "hero", &[]).unwrap();
+        assert_eq!(e.world.get::<Sprite>(again).unwrap().color, Color::from_hex(0xFF0000), "so does the old prefab");
+
+        files.put("hero.prefab", HERO.replace("#FF0000", "#00FF00"));
+        assert_eq!(c.reload_now(&mut e).reloaded, ["hero.prefab"], "the fix is picked up");
+        assert_eq!(e.world.get::<Sprite>(a).unwrap().color, Color::from_hex(0x00FF00));
+
+        files.put("hero.prefab", "no header here\n");
+        files.put("other.map", "x");
+        c.watch("other.map");
+        files.put("other.map", "y");
+        let r = c.reload_now(&mut e);
+        assert_eq!((r.errors.len(), r.other.as_slice()), (1, ["other.map".to_owned()].as_slice()), "{r:?}");
+    }
+
+    #[test]
+    fn an_edited_picture_changes_the_pixels_of_the_same_texture() {
+        let png = |rgba| Image::new(8, 8, rgba).encode_png().unwrap();
+        let files = Files::default();
+        files.put("art/hero.png", png(0xFF00_00FF));
+        files.put("level.scene", "prism scene 1\nentity hero\n  Transform\n  Sprite texture=hero size=20,20\n");
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(files.clone());
+        let id = c.load_texture(&mut e, "hero", "art/hero.png").unwrap();
+        c.load_file("level.scene").unwrap();
+        c.spawn_scene(&mut e.world, "level").unwrap();
+        let centre = |e: &mut Engine| {
+            e.step(0.0);
+            e.capture_frame().unwrap().get_pixel(32, 18)
+        };
+        assert_eq!(centre(&mut e), 0xFF00_00FF);
+
+        files.put("art/hero.png", png(0x00FF_00FF));
+        let r = c.reload_now(&mut e);
+        assert_eq!(r.reloaded, ["art/hero.png"]);
+        assert_eq!(centre(&mut e), 0x00FF_00FF, "the sprite that uses it changed with no other step");
+        assert_ne!(c.load_texture(&mut e, "hero", "art/hero.png").unwrap(), id, "a second load is a second texture");
+
+        files.put("art/hero.png", "not a picture");
+        let r = c.reload_now(&mut e);
+        assert!(r.errors[0].message.contains("not a readable PNG"), "{r:?}");
+        assert_eq!(centre(&mut e), 0x00FF_00FF, "a broken file leaves the last good picture");
+        let e = c.load_texture(&mut soft_engine(), "x", "missing.png").unwrap_err();
+        assert!(e.message.contains("not in this set"), "{e}");
+    }
+
+    #[test]
+    fn an_edited_input_map_rebinds_the_actions() {
+        let files = Files::default();
+        files.put("pad.inputmap", "prism inputmap 1\naction jump space\n");
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(files.clone());
+        c.load_file("pad.inputmap").unwrap();
+        c.bind_inputs(&mut e.input, "pad").unwrap();
+        e.input.set_key(Key::Space, true);
+        assert!(e.input.action_down("jump"));
+
+        files.put("pad.inputmap", "prism inputmap 1\naction jump up w\n");
+        assert_eq!(c.reload_now(&mut e).reloaded, ["pad.inputmap"]);
+        assert!(!e.input.action_down("jump"), "space no longer jumps");
+        e.input.set_key(Key::W, true);
+        assert!(e.input.action_down("jump"));
+    }
+
+    #[test]
+    fn polling_obeys_the_switch_and_the_throttle() {
+        let files = Files::default();
+        files.put("hero.prefab", HERO);
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        assert!(c.poll(&mut e).reloaded.is_empty() && c.reload_now(&mut e).reloaded.is_empty(), "no source yet");
+        assert!(c.load_file("hero.prefab").unwrap_err().message.contains("no source"), "load_file needs a source");
+        c.set_source(files.clone());
+        c.load_file("hero.prefab").unwrap();
+        files.put("hero.prefab", HERO.replace("size=10,10", "size=3,3"));
+        c.hot_reload = false;
+        assert!(c.poll(&mut e).reloaded.is_empty(), "release builds do not poll");
+        c.hot_reload = true;
+        assert_eq!(c.poll(&mut e).reloaded, ["hero.prefab"], "the first poll looks");
+        files.put("hero.prefab", HERO.replace("size=10,10", "size=4,4"));
+        assert!(c.poll(&mut e).reloaded.is_empty(), "the next one, a moment later, does not");
+        assert_eq!(c.reload_now(&mut e).reloaded, ["hero.prefab"], "but reload_now always does");
+    }
+
+    /// The M5 gate in miniature: a real file on a real disk, edited, shows up in under a second.
+    #[test]
+    fn an_edit_on_disk_shows_up_in_under_a_second() {
+        let dir = std::env::temp_dir().join(format!("prism-hot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hero.prefab"), HERO).unwrap();
+        std::fs::write(dir.join("level.scene"), LEVEL).unwrap();
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(DirSource::new(&dir));
+        c.hot_reload = true;
+        ["hero.prefab", "level.scene"].iter().for_each(|f| c.load_file(f).unwrap());
+        let a = c.spawn_scene(&mut e.world, "level").unwrap()[0];
+        assert!(c.poll(&mut e).reloaded.is_empty());
+
+        let t0 = Instant::now();
+        std::fs::write(dir.join("hero.prefab"), HERO.replace("#FF0000", "#123456")).unwrap();
+        let mut frames = 0;
+        while c.poll(&mut e).reloaded.is_empty() {
+            frames += 1;
+            assert!(t0.elapsed().as_secs_f32() < 1.0, "not reloaded after {frames} polls");
+            std::thread::sleep(std::time::Duration::from_millis(16)); // a 60 Hz game loop
+        }
+        let took = t0.elapsed();
+        assert_eq!(e.world.get::<Sprite>(a).unwrap().color, Color::from_hex(0x123456));
+        assert!(took.as_secs_f32() < 1.0, "took {took:?}");
+        eprintln!("edit shown after {took:?} ({frames} frames)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

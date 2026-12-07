@@ -7,6 +7,7 @@
 #![deny(unsafe_code)]
 
 pub mod animation;
+pub mod assets;
 pub mod atlas;
 pub mod camera;
 pub mod components;

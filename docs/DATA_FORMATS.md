@@ -115,6 +115,46 @@ prefab slider
   Animator def=hero play=run
 ```
 
+## Loose files and hot reload
+
+`load_str` takes text you already have. `load_file` reads a named file from a *source* and then watches it:
+
+```rust
+let mut content = Content::new();
+content.set_source(DirSource::new("data"));      // loose files; MemorySource holds files inside the program
+content.load_file("hero.prefab")?;               // load prefabs before the scenes that spawn them
+content.load_file("level1.scene")?;
+let tex = content.load_texture(engine, "hero", "art/hero.png")?;   // then `Sprite texture=hero`
+```
+
+Names are relative paths with `/`; `..`, a leading `/`, `\` and drive letters are refused, so a name cannot leave the
+folder. In `on_update` (not in a fixed update: the simulation never reads files) call `content.poll(engine)`. About
+four times a second it checks the modified time and size of the watched files and applies the ones that changed, so an
+edit shows in the running game within about a quarter of a second. `content.hot_reload` is on in debug builds and off in
+release builds; `content.reload_now(engine)` applies edits at once whatever it says (a "reload" key, tests).
+`poll` returns a `Reload { reloaded, errors, other }`.
+
+What a reload does:
+
+* **A file with a mistake changes nothing.** The error is printed (`hello.prefab:4:3: unknown setting ...` plus its
+  `fix:` line) and is in `Reload::errors`; the game carries on with the last good version, and the next save is tried again.
+* **Prefab edited:** every live entity made from it (a `spawn` line, or `spawn_prefab`) gets the component lines that
+  changed, with its own `spawn` changes still applied on top. `Transform` and `Velocity` lines are never re-applied: they
+  are where the entity *is*, which the game owns. A line that did not change is not touched, so a game's own changes to
+  that component survive. A changed line replaces that whole component, so a field the game set on it (`flip_x` on a
+  `Sprite`, say) is set again by the game when it next needs it.
+* **Picture edited** (a `load_texture` file): the pixels of the same texture are replaced, so every sprite using it
+  changes at once. A file that is not a readable PNG keeps the last good picture.
+* **Input map edited:** an input map already bound with `bind_inputs` is bound again.
+* **Scene edited:** the new scene is loaded for the next `spawn_scene`; entities already in the world are not respawned.
+* **Anything else you `watch("name")`** (an ASCII map, say) is listed in `Reload::other` for the game to handle.
+
+Limits: a line *removed* from a prefab stays on existing instances (it applies to new spawns only); a changed `Animator`
+or clip affects new spawns; the time-stamp is modified time plus size, so a save that changes neither is not noticed.
+Spawning from data allocates, so things that appear every frame (bullets, particles) stay in code.
+
+`prism_hello --data crates/prism-games/data` runs the hello game from loose files: edit `hello.prefab` while it runs.
+
 ## Making your own component loadable
 
 One line next to the struct, which needs a `Default`:
