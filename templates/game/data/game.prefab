@@ -1,0 +1,25 @@
+prism prefab 1
+# What things look like. Run `cargo run -- --data data`, edit and save this file, and the running game changes.
+# Sizes are in pixels. A colour is #RRGGBB. Every setting is listed in docs/DATA_FORMATS.md.
+
+prefab ground
+  Collider size=1200,80
+  RigidBody type=static friction=0.6
+  Sprite size=1200,80 color=#3A5A40 z=0
+
+prefab platform
+  Collider size=160,16 one_way=true
+  RigidBody type=static
+  Sprite size=160,16 color=#6B9080 z=1
+
+prefab player
+  Velocity
+  Collider size=28,28
+  RigidBody mass=1
+  Sprite texture=player size=32,32 z=5
+  CameraTarget
+
+prefab coin
+  Coin
+  Collider shape=circle radius=10 trigger=true
+  Sprite size=20,20 color=#FFD166 z=3

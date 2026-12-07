@@ -1,0 +1,28 @@
+[package]
+name = "my_game"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+# The path is where Prism is, counted from this folder. It is right as it stands when this folder is copied to
+# games/my_game inside the Prism checkout (docs/FIRST_GAME.md does that). Anywhere else, change it, or use
+#   prism = { git = "https://github.com/NivairaaWhite/Prism" }
+prism = { path = "../../crates/prism" }
+
+# This folder is a project of its own, not a member of Prism's workspace.
+[workspace]
+
+# A game steps its simulation thousands of times, even under `cargo test`: an unoptimised build would crawl.
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

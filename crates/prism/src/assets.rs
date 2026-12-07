@@ -38,6 +38,17 @@ pub trait AssetSource {
     }
 }
 
+/// A source chosen while the program runs (a folder, a pak or the files inside the program) is used the same way.
+impl AssetSource for Box<dyn AssetSource> {
+    fn read(&self, name: &str) -> Result<Vec<u8>, ParseError> {
+        (**self).read(name)
+    }
+
+    fn stamp(&self, name: &str) -> Option<Stamp> {
+        (**self).stamp(name)
+    }
+}
+
 /// Refuses names that could reach outside the source.
 pub fn check_name(name: &str) -> Result<(), ParseError> {
     let bad = |why: &str| {
@@ -230,6 +241,16 @@ mod tests {
         let e = src.read("sub/missing.txt").unwrap_err();
         assert!(e.message.contains("cannot be read") && e.fix.contains("exists"), "{e}");
         assert_eq!(src.stamp("sub/missing.txt"), None);
+    }
+
+    #[test]
+    fn a_boxed_source_is_a_source() {
+        let mut m = MemorySource::new();
+        m.insert("a.txt", "one");
+        let boxed: Box<dyn AssetSource> = Box::new(m);
+        assert_eq!(boxed.read_text("a.txt").unwrap(), "one");
+        assert_eq!(boxed.stamp("a.txt").map(|s| s.1), Some(3));
+        assert!(boxed.read("b.txt").is_err() && boxed.stamp("b.txt").is_none());
     }
 
     pub(crate) fn scratch(tag: &str) -> PathBuf {

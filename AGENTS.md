@@ -237,6 +237,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
 | `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |
 | `crates/prism-games/tests/{golden,agent_tools,alloc_free}.rs` | the golden runner; end-to-end tests of the command-line tools; the zero-allocation check |
+| `templates/game/`, `docs/FIRST_GAME.md` | a standalone game project to copy (its own Cargo workspace: build it with `--manifest-path templates/game/Cargo.toml`; CI job `template`), and the 15-minute walkthrough that uses it |
 | `docs/DETERMINISM.md`, `docs/PHYSICS.md`, `docs/RENDERING.md` | the contracts in detail |
 | `docs/ROADMAP_STATUS.md` | what is done and what is not (and what is UNVERIFIED) |
 

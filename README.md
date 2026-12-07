@@ -13,7 +13,8 @@ removed and what was fixed is in [`docs/MIGRATION.md`](docs/MIGRATION.md) and [`
 ```text
 crates/prism/          the engine library (`unsafe` is confined to `ecs.rs`; the rest is `#![deny(unsafe_code)]`)
 crates/prism-games/    prism_demo (platformer), prism_arena (shooter), prism_hello, prism_bench, golden tests
-docs/                  DETERMINISM.md (the contract), RENDERING.md, MIGRATION.md, ROADMAP_STATUS.md
+templates/game/        a small game to copy and change; docs/FIRST_GAME.md walks through it in 15 minutes
+docs/                  FIRST_GAME.md, DATA_FORMATS.md, DETERMINISM.md (the contract), RENDERING.md, MIGRATION.md, ROADMAP_STATUS.md
 scripts/               update_goldens.sh
 bench/                 recorded benchmark baseline
 .github/workflows/     CI: fmt, clippy, tests on Linux/macOS/Windows, per-frame trace comparison

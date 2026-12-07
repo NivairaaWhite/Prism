@@ -2,5 +2,9 @@
 *.png
 !crates/prism/tests/data/**/*.png
 !docs/img/*.png
+!templates/game/data/art/*.png
 trace-*.txt
 /dist/
+/templates/*/target/
+# games made from the template (docs/FIRST_GAME.md) are their own projects
+/games/
