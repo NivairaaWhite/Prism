@@ -38,6 +38,7 @@ pub mod stats;
 pub mod textfmt;
 pub mod tilemap;
 pub mod types;
+pub mod ui;
 #[cfg(feature = "window")]
 pub mod window;
 
@@ -66,6 +67,7 @@ pub mod prelude {
     pub use crate::renderer::{Backend, RenderStats, Renderer, SpriteInstance};
     pub use crate::tilemap::{TileDef, Tilemap};
     pub use crate::types::*;
+    pub use crate::ui::{Ui, UiStyle};
 }
 
 // The code blocks in these documents are compiled by `cargo test` (rustdoc), so they cannot rot. Blocks that are

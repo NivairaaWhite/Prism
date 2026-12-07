@@ -389,6 +389,11 @@ impl Engine {
 
     // ---- textures ----
 
+    /// A [`Ui`](crate::ui::Ui) drawing on this engine's renderer and reading its input; call it from `Scene::on_render`.
+    pub fn ui(&mut self, at: Vec2) -> crate::ui::Ui<'_> {
+        crate::ui::Ui::new(self.renderer.as_mut(), &self.input, at)
+    }
+
     pub fn add_texture(&mut self, img: &Image) -> TextureId {
         self.renderer.create_texture(img)
     }

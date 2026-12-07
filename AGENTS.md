@@ -185,6 +185,12 @@ files and hot reload" in the same page; `prism_hello --data DIR` does this). A m
 `engine.dump.register::<Health>("Health")` in `Game::register_dump`. A component with enums or nested data implements
 `Dump` by hand.
 
+**Draw a menu or HUD.** In `Scene::on_render`: `let mut ui = e.ui(vec2(16.0, 16.0)); ui.label("COINS 3"); if ui.button("Resume") { ... }`,
+with `ui.panel(size, |ui| ..)`, `ui.row(|ui| ..)` and `ui.column(|ui| ..)` to lay things out (`crates/prism/src/ui.rs`, doc-tested).
+A `Ui` holds only the renderer and `&Input`, so it cannot write the world: the game reacts to the `bool` a button returns,
+and nothing the UI draws is in the state hash. A click is the left mouse button released over the button. Do not put UI
+logic in `on_fixed_update`.
+
 **Changing an example game.** Besides the goldens, two test files pin the example scenes:
 `crates/prism-games/tests/agent_tools.rs` checks facts about the `prism_hello` dump (for example its entity count) and
 `crates/prism-games/tests/alloc_free.rs` requires zero heap allocations per frame in hello, demo and arena. If you add
@@ -233,6 +239,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism/src/harness.rs` | `Game`, the command line, headless runs, `--report` |
 | `crates/prism/src/{ecs,components,physics}.rs` | world and queries, built-in components, physics |
 | `crates/prism/src/{textfmt,content,assets,pak}.rs` | the text-format reader, the scene/prefab library (`Content`), file sources and change polling, the `.pak` format (tool: `prism_pack`) |
+| `crates/prism/src/ui.rs` | the minimal UI toolkit: label, button, panel, row, column (`Engine::ui`) |
 | `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
 | `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first) |
 | `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |
