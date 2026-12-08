@@ -14,98 +14,56 @@
 //! left click = spawn crate | right click = spawn ball | P = pause | R = reset |
 //! F1/F2 = debug overlays | Esc = quit
 
+#[cfg(test)]
 mod art;
 
 use std::fmt::Write as _;
 
+use prism::assets::AssetSource;
+use prism::diag::ParseError;
 use prism::harness::{CommonOptions, Game, GameCli};
 use prism::prelude::*;
+
+use crate::source;
+
+/// The game's files, inside the program. `--data DIR` (or a `.pak`) reads them from outside instead.
+const FILES: &[(&str, &[u8])] = source::embed!(
+    "platformer":
+    "platformer.clips", "platformer.prefab", "platformer.inputmap", "backdrop.scene", "ferry.scene", "level.txt",
+    "art/player.png", "art/coin.png", "art/crate.png", "art/ball.png",
+    "art/stone.png", "art/dirt.png", "art/grass.png", "art/plank.png",
+);
 
 // ───────────────────────────── level ─────────────────────────────
 
 const TILE: f32 = 32.0;
-const LEVEL_W: usize = 80;
-const LEVEL_H: usize = 24;
-const LEVEL_PX_W: f32 = LEVEL_W as f32 * TILE;
-const LEVEL_PX_H: f32 = LEVEL_H as f32 * TILE;
+/// How far below the bottom of the map the player may fall before starting again from the spawn point.
+const FALL_MARGIN: f32 = 200.0;
 
-fn make_level() -> Vec<String> {
-    let mut g = vec![vec![b'.'; LEVEL_W]; LEVEL_H];
-    let hline = |g: &mut Vec<Vec<u8>>, r: usize, c0: usize, c1: usize, ch: u8| g[r][c0..=c1].fill(ch);
-    hline(&mut g, 20, 0, 79, b'G');
-    for r in 21..24 {
-        hline(&mut g, r, 0, 79, b'D');
-    }
-    for r in 20..24 {
-        hline(&mut g, r, 34, 41, b'.'); // the pit (a moving platform ferries you across)
-    }
-    for row in g.iter_mut().take(20) {
-        row[0] = b'#';
-        row[79] = b'#';
-    }
-    hline(&mut g, 17, 8, 13, b'=');
-    hline(&mut g, 14, 14, 19, b'=');
-    hline(&mut g, 11, 20, 26, b'=');
-    hline(&mut g, 14, 28, 32, b'=');
-    hline(&mut g, 19, 46, 60, b'#'); // staircase
-    hline(&mut g, 18, 48, 60, b'#');
-    hline(&mut g, 17, 50, 60, b'#');
-    hline(&mut g, 16, 52, 60, b'#');
-    for r in 15..20 {
-        hline(&mut g, r, 66, 67, b'#'); // tower
-    }
-    hline(&mut g, 14, 62, 65, b'=');
-    hline(&mut g, 11, 68, 72, b'=');
-    hline(&mut g, 8, 74, 77, b'=');
-
-    g[19][2] = b'P';
-    const COINS: [(usize, usize); 24] = [
-        (19, 4),
-        (19, 6),
-        (16, 10),
-        (16, 12),
-        (13, 16),
-        (13, 18),
-        (10, 22),
-        (10, 24),
-        (13, 29),
-        (13, 31),
-        (17, 36),
-        (17, 39),
-        (18, 47),
-        (17, 49),
-        (16, 51),
-        (15, 54),
-        (15, 56),
-        (15, 58),
-        (13, 63),
-        (13, 64),
-        (10, 69),
-        (10, 71),
-        (7, 75),
-        (7, 77),
-    ];
-    for (r, c) in COINS {
-        g[r][c] = b'C';
-    }
-    g[19][20] = b'B';
-    g[19][21] = b'B';
-    g[18][20] = b'B'; // a little crate pyramid
-    g[19][44] = b'B';
-    g[8][29] = b'O';
-    g[6][31] = b'O'; // bouncy balls dropped onto the plank
-    g.into_iter().map(|row| String::from_utf8(row).expect("ASCII level")).collect()
-}
-
-#[derive(Clone, Copy)]
+/// A coin: `Coin` on a line of its own in a prefab.
+#[derive(Clone, Copy, Default)]
 struct Coin;
+impl_load!(Coin {});
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct MovingPlatform {
     center: Vec2,
     amplitude: Vec2,
     period: f32,
     phase: f32,
+}
+impl_load!(MovingPlatform { center, amplitude, period, phase });
+
+/// Prints a data mistake met while the game is running (the game carries on).
+fn report<T>(result: Result<T, ParseError>) {
+    if let Err(err) = result {
+        eprintln!("{err}");
+    }
+}
+
+/// A position as the text a `spawn` line takes (`f32` prints so that it reads back exactly).
+fn at(p: Vec2) -> String {
+    format!("{},{}", p.x, p.y)
 }
 
 // ───────────────────────────── the game ─────────────────────────────
@@ -117,25 +75,25 @@ struct PlatformerScene {
     coins_total: i32,
     player: Entity,
     spawn: Vec2,
+    /// Below this the player has fallen out of the level (the map's height plus a margin).
+    fall_y: f32,
     coyote: f32,
     jump_buffer: f32,
     air_vy: f32,
     facing: f32,
     was_grounded: bool,
-    tex_player: TextureId,
-    tex_coin: TextureId,
-    tex_crate: TextureId,
-    tex_ball: TextureId,
-    tile_stone: TextureId,
-    tile_dirt: TextureId,
-    tile_grass: TextureId,
-    tile_plank: TextureId,
+    /// The recipes, pictures and key bindings from the data files.
+    content: Content,
+    loaded: bool,
+    failed: bool,
     /// HUD text, rewritten in place each frame.
     hud: String,
 }
 
 impl PlatformerScene {
-    fn new(autopilot: bool) -> Self {
+    fn new(autopilot: bool, source: Box<dyn AssetSource>) -> Self {
+        let mut content = Content::new();
+        content.set_source(source);
         PlatformerScene {
             autopilot,
             ap_hold: 0,
@@ -143,24 +101,42 @@ impl PlatformerScene {
             coins_total: 0,
             player: NULL_ENTITY,
             spawn: vec2(100.0, 600.0),
+            fall_y: f32::INFINITY,
             coyote: 0.0,
             jump_buffer: 0.0,
             air_vy: 0.0,
             facing: 1.0,
             was_grounded: false,
-            tex_player: 0,
-            tex_coin: 0,
-            tex_crate: 0,
-            tex_ball: 0,
-            tile_stone: 0,
-            tile_dirt: 0,
-            tile_grass: 0,
-            tile_plank: 0,
+            content,
+            loaded: false,
+            failed: false,
             hud: String::new(),
         }
     }
 
-    fn build_level(&mut self, e: &mut Engine) {
+    /// Reads every data file once and binds the keys; a mistake in one is reported with its file, line and fix.
+    fn load(&mut self, e: &mut Engine) -> Result<(), ParseError> {
+        let c = &mut self.content;
+        c.component::<Coin>("Coin");
+        c.component::<MovingPlatform>("MovingPlatform");
+        for name in ["player", "coin", "crate", "ball", "stone", "dirt", "grass", "plank"] {
+            c.load_texture(e, name, &format!("art/{name}.png"))?;
+        }
+        // The clips and pictures come first: the prefabs name them.
+        for file in ["platformer.clips", "platformer.prefab", "backdrop.scene", "ferry.scene", "platformer.inputmap"] {
+            c.load_file(file)?;
+        }
+        c.watch("level.txt"); // an edit rebuilds the level
+        c.bind_inputs(&mut e.input, "platformer")?;
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn rebuild(&mut self, e: &mut Engine) {
+        report(self.build_level(e));
+    }
+
+    fn build_level(&mut self, e: &mut Engine) -> Result<(), ParseError> {
         e.world.clear();
         e.particles.clear();
         self.coins_got = 0;
@@ -170,35 +146,18 @@ impl PlatformerScene {
         self.air_vy = 0.0;
         self.was_grounded = false;
 
-        // Background: sky bands + distant hills.
-        const SKY: [u32; 8] = [0x1B2A49, 0x24386B, 0x2F4C8C, 0x3F67A8, 0x5F88BE, 0x86A9CC, 0xC9B1A0, 0xF0B07F];
-        for (i, &colour) in SKY.iter().enumerate() {
-            let b = e.world.create();
-            e.world.insert(b, Transform::new(vec2(LEVEL_PX_W * 0.5, i as f32 * 96.0 + 48.0)));
-            e.world.insert(b, Sprite::colored(Color::from_hex(colour), vec2(LEVEL_PX_W + 800.0, 98.0), -100));
-        }
-        let mut art = Rng::new(77);
-        for i in 0..46 {
-            let hgt = art.range(90.0, 300.0);
-            let h = e.world.create();
-            let jitter = art.range(-10.0, 10.0);
-            e.world.insert(h, Transform::new(vec2(i as f32 * 60.0 + jitter, 640.0 - hgt * 0.5)));
-            let (w, colour) = (art.range(70.0, 130.0), if i % 2 != 0 { 0x31446E } else { 0x2A3B63 });
-            e.world.insert(h, Sprite::colored(Color::from_hex(colour), vec2(w, hgt), -90));
-        }
-
-        // Dark chasm behind the pit so it doesn't show the sky.
-        let pit = e.world.create();
-        e.world.insert(pit, Transform::new(vec2(1216.0, 640.0 + 164.0)));
-        e.world.insert(pit, Sprite::colored(Color::from_hex(0x0A0A12), vec2(256.0, 328.0), -50));
+        let c = &self.content;
+        c.spawn_scene(&mut e.world, "backdrop")?; // sky, hills, the dark chasm behind the pit
 
         // Tilemap + merged static colliders.
-        let solid = |texture| TileDef { texture, solid: true, ..TileDef::default() };
-        let plank = TileDef { one_way: true, ..solid(self.tile_plank) };
-        let rows = make_level();
-        let legend =
-            [('#', solid(self.tile_stone)), ('D', solid(self.tile_dirt)), ('G', solid(self.tile_grass)), ('=', plank)];
+        let tile = |name: &str| c.textures.get(name).copied().unwrap_or(0);
+        let solid = |name: &str| TileDef { texture: tile(name), solid: true, ..TileDef::default() };
+        let plank = TileDef { one_way: true, ..solid("plank") };
+        let text = c.read_text("level.txt")?;
+        let rows: Vec<String> = text.lines().map(str::to_owned).collect();
+        let legend = [('#', solid("stone")), ('D', solid("dirt")), ('G', solid("grass")), ('=', plank)];
         let mut tm = Tilemap::from_ascii(&rows, TILE, vec2(0.0, 0.0), &legend);
+        self.fall_y = rows.len() as f32 * TILE + FALL_MARGIN;
         tm.z_index = -10;
         tm.build_colliders(&mut e.world, 1, 0.6);
         e.camera.use_bounds = true;
@@ -209,100 +168,38 @@ impl PlatformerScene {
 
         // Entities from the ASCII legend.
         for (r, row) in rows.iter().enumerate() {
-            for (c, ch) in row.bytes().enumerate() {
-                let p = vec2((c as f32 + 0.5) * TILE, (r as f32 + 0.5) * TILE);
+            for (col, ch) in row.bytes().enumerate() {
+                let p = vec2((col as f32 + 0.5) * TILE, (r as f32 + 0.5) * TILE);
                 match ch {
                     b'P' => self.spawn = p,
-                    b'C' => self.spawn_coin(e, p),
-                    b'B' => self.spawn_crate(e, p + vec2(0.0, 2.0)),
-                    b'O' => self.spawn_ball(e, p),
+                    b'C' => {
+                        let coin = c.spawn_prefab(&mut e.world, "coin", &[("at", &at(p))])?;
+                        if let Some(an) = e.world.get_mut::<Animator>(coin) {
+                            an.time = (p.x * 0.013) % 0.6; // de-synchronise neighbouring coins
+                        }
+                        self.coins_total += 1;
+                    }
+                    b'B' => Self::spawn_crate(c, e, p + vec2(0.0, 2.0))?,
+                    b'O' => drop(c.spawn_prefab(&mut e.world, "ball", &[("at", &at(p))])?),
                     _ => {}
                 }
             }
         }
 
-        // Kinematic platform that ferries the player across the pit.
-        let m = e.world.create();
-        let center = vec2(1216.0, 652.0);
-        e.world.insert(m, Transform::new(center));
-        e.world.insert(m, Velocity::default());
-        e.world.insert(m, Collider::boxed(vec2(64.0, 12.0)));
-        e.world.insert(m, RigidBody::kinematic());
-        e.world.insert(m, Sprite::colored(Color::from_hex(0xE8943A), vec2(128.0, 24.0), 8));
-        e.world.insert(m, MovingPlatform { center, amplitude: vec2(128.0, 0.0), period: 6.0, phase: 0.0 });
-
-        // Player.
-        let p = e.world.create();
-        self.player = p;
-        e.world.set_name(p, "Player");
-        e.world.insert(p, Transform::new(self.spawn));
-        e.world.insert(p, Velocity::default());
-        e.world.insert(p, Collider::boxed(vec2(11.0, 22.0)));
-        // we control horizontal velocity directly; no sticking to walls
-        e.world.insert(p, RigidBody { friction: 0.0, ..RigidBody::dynamic(1.0) });
-        let sprite = Sprite {
-            texture: self.tex_player,
-            src: IRect { x: 0, y: 0, w: 14, h: 22 },
-            ..Sprite::colored(Color::WHITE, vec2(28.0, 44.0), 100)
-        };
-        e.world.insert(p, sprite);
-        let mut an = Animator { columns: 8, frame_w: 14, frame_h: 22, ..Animator::default() };
-        an.add_clip(AnimClip::new("idle", 0, 1, 2.0, true));
-        an.add_clip(AnimClip::new("run", 2, 5, 12.0, true));
-        an.add_clip(AnimClip::new("jump", 6, 6, 1.0, false));
-        an.add_clip(AnimClip::new("fall", 7, 7, 1.0, false));
-        e.world.insert(p, an);
-        e.world.insert(p, PlayerTag);
-        e.world.insert(p, CameraTarget { offset: vec2(0.0, -30.0) });
-
+        c.spawn_scene(&mut e.world, "ferry")?; // the kinematic platform that carries you over the pit
+        self.player = c.spawn_prefab(&mut e.world, "player", &[("name", "Player"), ("at", &at(self.spawn))])?;
         e.camera.snap_to(self.spawn);
+        Ok(())
     }
 
-    fn spawn_coin(&mut self, e: &mut Engine, p: Vec2) {
-        let c = e.world.create();
-        e.world.insert(c, Transform::new(p));
-        e.world.insert(c, Collider { is_trigger: true, ..Collider::circle(11.0) });
-        let sprite = Sprite {
-            texture: self.tex_coin,
-            src: IRect { x: 0, y: 0, w: 12, h: 12 },
-            ..Sprite::colored(Color::WHITE, vec2(24.0, 24.0), 10)
-        };
-        e.world.insert(c, sprite);
-        let mut an = Animator { columns: 6, frame_w: 12, frame_h: 12, ..Animator::default() };
-        an.add_clip(AnimClip::new("spin", 0, 5, 10.0, true));
-        an.time = (p.x * 0.013) % 0.6; // de-synchronise neighbouring coins
-        e.world.insert(c, an);
-        e.world.insert(c, Coin);
-        self.coins_total += 1;
-    }
-
-    fn spawn_crate(&mut self, e: &mut Engine, p: Vec2) {
-        let c = e.world.create();
-        e.world.insert(c, Transform::new(p));
-        e.world.insert(c, Velocity::default());
-        e.world.insert(c, Collider::boxed(vec2(14.0, 14.0)));
-        e.world.insert(c, RigidBody { friction: 0.5, ..RigidBody::dynamic(1.2) });
+    /// A crate, tinted a little differently each time.
+    fn spawn_crate(c: &Content, e: &mut Engine, p: Vec2) -> Result<(), ParseError> {
+        let made = c.spawn_prefab(&mut e.world, "crate", &[("at", &at(p))])?;
         let v = 0.82 + 0.18 * e.rng.next01();
-        let sprite = Sprite {
-            texture: self.tex_crate,
-            src: IRect { x: 0, y: 0, w: 16, h: 16 },
-            ..Sprite::colored(Color::new(v, v, v, 1.0), vec2(28.0, 28.0), 5)
-        };
-        e.world.insert(c, sprite);
-    }
-
-    fn spawn_ball(&mut self, e: &mut Engine, p: Vec2) {
-        let b = e.world.create();
-        e.world.insert(b, Transform::new(p));
-        e.world.insert(b, Velocity::default());
-        e.world.insert(b, Collider::circle(12.0));
-        e.world.insert(b, RigidBody { friction: 0.1, restitution: 0.72, ..RigidBody::dynamic(0.8) });
-        let sprite = Sprite {
-            texture: self.tex_ball,
-            src: IRect { x: 0, y: 0, w: 24, h: 24 },
-            ..Sprite::colored(Color::WHITE, vec2(24.0, 24.0), 6)
-        };
-        e.world.insert(b, sprite);
+        if let Some(sprite) = e.world.get_mut::<Sprite>(made) {
+            sprite.color = Color::new(v, v, v, 1.0);
+        }
+        Ok(())
     }
 
     fn dust(e: &mut Engine, pos: Vec2, count: u32, speed: f32) {
@@ -397,21 +294,6 @@ impl Scene for PlatformerScene {
     }
 
     fn on_enter(&mut self, e: &mut Engine) {
-        // cached_texture uploads each image once, however often this scene is entered.
-        self.tex_player = e.cached_texture("platformer/player", art::player_sheet);
-        self.tex_coin = e.cached_texture("platformer/coin", art::coin_sheet);
-        self.tex_crate = e.cached_texture("platformer/crate", art::crate_texture);
-        self.tex_ball = e.cached_texture("platformer/ball", art::ball_texture);
-        self.tile_stone = e.cached_texture("platformer/stone", art::stone_tile);
-        self.tile_dirt = e.cached_texture("platformer/dirt", art::dirt_tile);
-        self.tile_grass = e.cached_texture("platformer/grass", art::grass_tile);
-        self.tile_plank = e.cached_texture("platformer/plank", art::plank_tile);
-
-        e.input.bind("left", &[Key::A, Key::Left]);
-        e.input.bind("right", &[Key::D, Key::Right]);
-        e.input.bind("jump", &[Key::Space, Key::W, Key::Up]);
-        e.input.bind("down", &[Key::S, Key::Down]);
-
         e.world.track::<Coin>(|_, _| {});
         e.world.track::<MovingPlatform>(|m, h| {
             h.add_vec2(m.center);
@@ -419,7 +301,12 @@ impl Scene for PlatformerScene {
             h.add_float(m.period);
             h.add_float(m.phase);
         });
-        self.build_level(e);
+        // Textures are uploaded once, however often this scene is entered.
+        if let Err(err) = if self.loaded { Ok(()) } else { self.load(e) }.and_then(|()| self.build_level(e)) {
+            eprintln!("{err}");
+            self.failed = true;
+            e.quit();
+        }
     }
 
     fn on_physics_event(&mut self, e: &mut Engine, event: &PhysicsEvent) {
@@ -453,6 +340,10 @@ impl Scene for PlatformerScene {
     }
 
     fn on_update(&mut self, e: &mut Engine, dt: f32) {
+        // Edits to the files of `--data DIR` apply while the game runs; a new level.txt starts the level again.
+        if self.content.poll(e).other.iter().any(|f| f == "level.txt") {
+            self.rebuild(e);
+        }
         if self.autopilot {
             self.drive_autopilot(e);
         }
@@ -461,7 +352,7 @@ impl Scene for PlatformerScene {
         }
         if e.input.pressed(Key::R) {
             e.paused = false;
-            self.build_level(e);
+            self.rebuild(e);
             return;
         }
         if e.paused {
@@ -470,10 +361,10 @@ impl Scene for PlatformerScene {
 
         let mouse = e.screen_to_world(e.input.mouse_pos());
         if e.input.mouse_pressed(MouseButton::Left) {
-            self.spawn_crate(e, mouse);
+            report(Self::spawn_crate(&self.content, e, mouse));
         }
         if e.input.mouse_pressed(MouseButton::Right) {
-            self.spawn_ball(e, mouse);
+            report(self.content.spawn_prefab(&mut e.world, "ball", &[("at", &at(mouse))]).map(drop));
         }
 
         let player = self.player;
@@ -489,7 +380,7 @@ impl Scene for PlatformerScene {
         }
 
         // Fell into the pit.
-        if tf.position.y > LEVEL_PX_H + 200.0 {
+        if tf.position.y > self.fall_y {
             if let Some(t) = e.world.get_mut::<Transform>(player) {
                 t.teleport(self.spawn);
             }
@@ -598,11 +489,12 @@ pub struct Demo;
 
 pub struct DemoOptions {
     expect_coins: i64,
+    data: Option<String>,
 }
 
 impl Default for DemoOptions {
     fn default() -> Self {
-        DemoOptions { expect_coins: -1 }
+        DemoOptions { expect_coins: -1, data: None }
     }
 }
 
@@ -619,6 +511,14 @@ impl Game for Demo {
     }
 
     fn add_options(cli: &mut GameCli<DemoOptions>) {
+        cli.text(
+            "--data",
+            "DIR|FILE.pak",
+            "read the game's files from a folder (edits show while it runs) or a .pak",
+            |o, d| {
+                o.data = Some(d);
+            },
+        );
         cli.integer(
             "--expect-coins",
             "N",
@@ -630,8 +530,9 @@ impl Game for Demo {
         );
     }
 
-    fn make_scene(common: &CommonOptions, _: &DemoOptions) -> Result<Box<dyn Scene>, String> {
-        Ok(Box::new(PlatformerScene::new(common.autopilot)))
+    fn make_scene(common: &CommonOptions, opts: &DemoOptions) -> Result<Box<dyn Scene>, String> {
+        let files = source::open(opts.data.as_deref(), FILES).map_err(|e| e.to_string())?;
+        Ok(Box::new(PlatformerScene::new(common.autopilot, files)))
     }
 
     fn summary(engine: &Engine, _: &DemoOptions) -> String {
@@ -641,6 +542,9 @@ impl Game for Demo {
     }
 
     fn check(engine: &Engine, opts: &DemoOptions) -> i32 {
+        if engine.scene::<PlatformerScene>().is_some_and(|g| g.failed) {
+            return 2; // a mistake in the data files, already printed
+        }
         let got = engine.scene::<PlatformerScene>().map_or(0, |g| g.coins_got);
         if opts.expect_coins >= 0 && i64::from(got) < opts.expect_coins {
             eprintln!("[demo] expected at least {} coins, got {got}", opts.expect_coins);
@@ -653,6 +557,13 @@ impl Game for Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LEVEL_W: usize = 80;
+    const LEVEL_H: usize = 24;
+
+    fn make_level() -> Vec<String> {
+        include_str!("../../data/platformer/level.txt").lines().map(str::to_owned).collect()
+    }
 
     fn count(rows: &[String], ch: u8) -> usize {
         rows.iter().flat_map(|r| r.bytes()).filter(|&c| c == ch).count()
@@ -709,5 +620,29 @@ mod tests {
         }
         assert_eq!(art::crate_texture().width, 16);
         assert_eq!(art::ball_texture().width, 24);
+    }
+
+    /// `art.rs` makes the pictures once; the game loads the PNG files in `data/platformer/art`. They must agree.
+    /// (To change the art, change `art.rs`, run this with `PRISM_WRITE_ART=1`, and commit the new files.)
+    #[test]
+    fn the_png_files_are_the_art_the_generators_make() {
+        let made: [(&str, Image); 8] = [
+            ("player", art::player_sheet()),
+            ("coin", art::coin_sheet()),
+            ("crate", art::crate_texture()),
+            ("ball", art::ball_texture()),
+            ("stone", art::stone_tile()),
+            ("dirt", art::dirt_tile()),
+            ("grass", art::grass_tile()),
+            ("plank", art::plank_tile()),
+        ];
+        for (name, img) in made {
+            let file = format!("{}/data/platformer/art/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            if std::env::var_os("PRISM_WRITE_ART").is_some() {
+                std::fs::write(&file, img.encode_png().unwrap()).unwrap();
+            }
+            let on_disk = Image::decode_png(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!((on_disk.width, on_disk.height, on_disk.hash()), (img.width, img.height, img.hash()), "{name}");
+        }
     }
 }

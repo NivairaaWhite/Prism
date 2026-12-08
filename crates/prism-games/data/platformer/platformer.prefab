@@ -1,0 +1,47 @@
+prism prefab 1
+# Everything the platformer is made of, except the tiles (level.txt) and what the player does with the keys
+# (src/demo/mod.rs). Sizes are pixels, y goes down. Run `prism_demo --data crates/prism-games/data/platformer`, edit and
+# save this file, and the running game changes.
+
+prefab sky                                    # one band of the sky; the scene sets its colour
+  Sprite size=3360,98 z=-100
+
+prefab hill                                   # a distant hill; the scene sets its size and colour
+  Sprite size=100,100 z=-90
+
+prefab chasm                                  # the dark hole behind the pit, so it does not show sky
+  Sprite size=256,328 color=#0A0A12 z=-50
+
+prefab coin
+  Collider shape=circle radius=11 trigger=true
+  Sprite texture=coin src=0,0,12,12 size=24,24 z=10
+  Animator def=coin
+  Coin
+
+prefab crate                                  # (the game tints each one a little)
+  Velocity
+  Collider size=28,28
+  RigidBody mass=1.2 friction=0.5
+  Sprite texture=crate src=0,0,16,16 size=28,28 z=5
+
+prefab ball
+  Velocity
+  Collider shape=circle radius=12
+  RigidBody mass=0.8 friction=0.1 restitution=0.72
+  Sprite texture=ball src=0,0,24,24 size=24,24 z=6
+
+prefab ferry                                  # the kinematic platform that carries you over the pit
+  Velocity
+  Collider size=128,24
+  RigidBody type=kinematic
+  Sprite size=128,24 color=#E8943A z=8
+  MovingPlatform center=1216,652 amplitude=128,0 period=6 phase=0
+
+prefab player                                 # friction 0: the game sets the walking speed itself
+  Velocity
+  Collider size=22,44
+  RigidBody mass=1 friction=0
+  Sprite texture=player src=0,0,14,22 size=28,44 z=100
+  Animator def=player
+  PlayerTag
+  CameraTarget offset=0,-30

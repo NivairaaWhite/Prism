@@ -455,3 +455,42 @@ fn hello_has_the_same_command_line_as_the_games() {
     assert!(text(&bad.stderr).contains("did you mean '--frames'?"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn platformer_data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("data/platformer")
+}
+
+#[test]
+fn the_platformer_runs_the_same_from_its_data_folder_as_from_the_program() {
+    let dir = platformer_data();
+    let inside = demo(&["--headless", "--autopilot", "--size", "320x180", "--frames", "300", "--seed", "7"]);
+    let loose =
+        demo(&["--headless", "--autopilot", "--size", "320x180", "--frames", "300", "--seed", "7", "--data", s(&dir)]);
+    assert!(inside.status.success() && loose.status.success(), "{}", text(&loose.stderr));
+    assert_eq!(state_hash(&inside), state_hash(&loose));
+}
+
+#[test]
+fn a_mistake_in_a_platformer_data_file_is_reported_with_its_place_and_stops_the_run() {
+    let copy = scratch("platformer_data");
+    for entry in std::fs::read_dir(platformer_data()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, copy.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    std::fs::create_dir_all(copy.join("art")).unwrap();
+    for entry in std::fs::read_dir(platformer_data().join("art")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, copy.join("art").join(path.file_name().unwrap())).unwrap();
+    }
+    let prefab = copy.join("platformer.prefab");
+    let broken = std::fs::read_to_string(&prefab).unwrap().replacen("color=", "colour=", 1);
+    std::fs::write(&prefab, broken).unwrap();
+
+    let out = demo(&["--headless", "--size", "160x90", "--frames", "5", "--data", s(&copy)]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    let err = text(&out.stderr);
+    assert!(err.contains("platformer.prefab:") && err.contains("unknown setting 'colour'"), "{err}");
+    assert!(err.contains("fix:"), "{err}");
+}

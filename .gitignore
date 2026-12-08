@@ -3,6 +3,7 @@
 !crates/prism/tests/data/**/*.png
 !docs/img/*.png
 !templates/game/data/art/*.png
+!crates/prism-games/data/**/*.png
 trace-*.txt
 /dist/
 /templates/*/target/

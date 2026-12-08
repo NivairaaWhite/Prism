@@ -1,0 +1,5 @@
+prism inputmap 1
+action left  a left
+action right d right
+action jump  space w up
+action down  s down

@@ -1,0 +1,61 @@
+prism scene 1
+# The scenery behind the level: sky bands, distant hills and the chasm. (The hills were made once from a seeded
+# random generator; these are its numbers.)
+
+spawn sky at=1280,48 Sprite.color=#1B2A49
+spawn sky at=1280,144 Sprite.color=#24386B
+spawn sky at=1280,240 Sprite.color=#2F4C8C
+spawn sky at=1280,336 Sprite.color=#3F67A8
+spawn sky at=1280,432 Sprite.color=#5F88BE
+spawn sky at=1280,528 Sprite.color=#86A9CC
+spawn sky at=1280,624 Sprite.color=#C9B1A0
+spawn sky at=1280,720 Sprite.color=#F0B07F
+
+spawn hill at=0.63723373,523.4369 Sprite.size=129.78152,233.12627 Sprite.color=#2A3B63
+spawn hill at=51.41925,593.9505 Sprite.size=101.42196,92.09902 Sprite.color=#31446E
+spawn hill at=128.86153,539.522 Sprite.size=103.83632,200.956 Sprite.color=#2A3B63
+spawn hill at=177.5192,534.0989 Sprite.size=89.71306,211.80219 Sprite.color=#31446E
+spawn hill at=249.63905,518.80444 Sprite.size=111.4591,242.39105 Sprite.color=#2A3B63
+spawn hill at=294.41107,509.00977 Sprite.size=87.59809,261.98047 Sprite.color=#31446E
+spawn hill at=368.5704,531.109 Sprite.size=102.79169,217.78201 Sprite.color=#2A3B63
+spawn hill at=429.77576,522.80444 Sprite.size=121.1346,234.39105 Sprite.color=#31446E
+spawn hill at=470.96896,586.284 Sprite.size=127.35321,107.43197 Sprite.color=#2A3B63
+spawn hill at=536.76013,559.32794 Sprite.size=98.29773,161.34413 Sprite.color=#31446E
+spawn hill at=607.2476,585.0689 Sprite.size=117.77309,109.86216 Sprite.color=#2A3B63
+spawn hill at=653.9659,493.87885 Sprite.size=98.538284,292.2423 Sprite.color=#31446E
+spawn hill at=728.7007,574.94995 Sprite.size=111.84907,130.10014 Sprite.color=#2A3B63
+spawn hill at=786.90784,579.28235 Sprite.size=89.186646,121.43527 Sprite.color=#31446E
+spawn hill at=831.63745,554.0122 Sprite.size=97.78813,171.97556 Sprite.color=#2A3B63
+spawn hill at=894.82587,559.46484 Sprite.size=109.705505,161.07028 Sprite.color=#31446E
+spawn hill at=954.5701,593.9083 Sprite.size=96.27528,92.18339 Sprite.color=#2A3B63
+spawn hill at=1016.4428,519.5255 Sprite.size=113.7895,240.949 Sprite.color=#31446E
+spawn hill at=1078.0059,514.51184 Sprite.size=74.10408,250.97629 Sprite.color=#2A3B63
+spawn hill at=1130.291,498.8618 Sprite.size=120.5887,282.27643 Sprite.color=#31446E
+spawn hill at=1198.8665,549.94495 Sprite.size=105.00105,180.11009 Sprite.color=#2A3B63
+spawn hill at=1257.7662,509.06445 Sprite.size=97.89633,261.8711 Sprite.color=#31446E
+spawn hill at=1326.8823,557.36755 Sprite.size=129.27777,165.26486 Sprite.color=#2A3B63
+spawn hill at=1370.5356,540.8883 Sprite.size=110.35087,198.22339 Sprite.color=#31446E
+spawn hill at=1445.9846,592.91034 Sprite.size=121.679794,94.17935 Sprite.color=#2A3B63
+spawn hill at=1502.9814,523.44257 Sprite.size=83.69379,233.1149 Sprite.color=#31446E
+spawn hill at=1552.39,516.5116 Sprite.size=98.282745,246.97685 Sprite.color=#2A3B63
+spawn hill at=1627.8978,539.86206 Sprite.size=96.85368,200.27582 Sprite.color=#31446E
+spawn hill at=1670.9316,561.4244 Sprite.size=87.78023,157.15125 Sprite.color=#2A3B63
+spawn hill at=1730.962,558.1768 Sprite.size=115.29267,163.64638 Sprite.color=#31446E
+spawn hill at=1795.8602,560.41125 Sprite.size=119.36177,159.17743 Sprite.color=#2A3B63
+spawn hill at=1869.8392,572.3228 Sprite.size=97.55452,135.35432 Sprite.color=#31446E
+spawn hill at=1928.4009,584.5681 Sprite.size=72.21218,110.86373 Sprite.color=#2A3B63
+spawn hill at=1989.2942,570.8435 Sprite.size=90.09749,138.313 Sprite.color=#31446E
+spawn hill at=2034.9698,521.00977 Sprite.size=86.82624,237.98044 Sprite.color=#2A3B63
+spawn hill at=2092.5737,504.55066 Sprite.size=98.12041,270.89865 Sprite.color=#31446E
+spawn hill at=2152.645,592.90094 Sprite.size=76.75916,94.198105 Sprite.color=#2A3B63
+spawn hill at=2223.3547,512.15857 Sprite.size=111.61122,255.6829 Sprite.color=#31446E
+spawn hill at=2287.5686,583.87915 Sprite.size=120.25395,112.24169 Sprite.color=#2A3B63
+spawn hill at=2340.675,586.9061 Sprite.size=120.87446,106.18775 Sprite.color=#31446E
+spawn hill at=2390.8806,534.0203 Sprite.size=72.51687,211.9594 Sprite.color=#2A3B63
+spawn hill at=2457.8535,572.8913 Sprite.size=104.56291,134.21744 Sprite.color=#31446E
+spawn hill at=2520.0173,569.26855 Sprite.size=118.643715,141.46289 Sprite.color=#2A3B63
+spawn hill at=2576.6296,516.1061 Sprite.size=86.29826,247.78778 Sprite.color=#31446E
+spawn hill at=2636.0212,590.11865 Sprite.size=80.50258,99.76272 Sprite.color=#2A3B63
+spawn hill at=2698.7666,522.5397 Sprite.size=90.921005,234.92061 Sprite.color=#31446E
+
+spawn chasm at=1216,804

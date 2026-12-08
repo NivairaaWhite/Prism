@@ -154,6 +154,10 @@ or clip affects new spawns; the time-stamp is modified time plus size, so a save
 Spawning from data allocates, so things that appear every frame (bullets, particles) stay in code.
 
 `prism_hello --data crates/prism-games/data` runs the hello game from loose files: edit `hello.prefab` while it runs.
+The platformer is made entirely this way: `prism_demo --data crates/prism-games/data/platformer` and edit `platformer.prefab`
+(looks and parts), `platformer.clips` (animation), `platformer.inputmap` (keys) or `level.txt` (the map: saving it builds the
+level again) while it runs. The same run read from the folder, from a `.pak` or from inside the program ends in the same
+state hash.
 
 ## Shipping the files: `include_bytes!` and `.pak`
 

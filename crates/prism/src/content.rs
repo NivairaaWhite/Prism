@@ -513,6 +513,12 @@ impl Content {
         Ok(())
     }
 
+    /// The text of a file from the source: a map or other data the game reads itself. [`watch`](Content::watch) it to
+    /// hear about edits in [`Reload::other`].
+    pub fn read_text(&self, name: &str) -> Result<String, ParseError> {
+        self.source()?.read_text(name)
+    }
+
     /// Watches a file for edits without loading it: [`poll`](Content::poll) lists it in `Reload::other` when it
     /// changes, for the game to handle (an ASCII map, say).
     pub fn watch(&mut self, name: &str) {
