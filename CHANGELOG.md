@@ -15,6 +15,12 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
   `wait()` returns exactly on time). Replaced by tests of total wait time that hold under any timer jitter.
 
 **Added**
+- Data-driven content (M5): text formats for scenes, prefabs, animation clips, input maps and physics materials with located
+  errors (`prism::textfmt`, `prism::content`; `docs/DATA_FORMATS.md`); loose files with hot reload; `include_bytes!`
+  embedding and a checksummed `.pak` with the `prism_pack` tool (`prism::assets`, `prism::pak`); `templates/game` and
+  `docs/FIRST_GAME.md`; a minimal immediate-mode UI toolkit (`prism::ui`). hello, the platformer and the arena now read
+  their pictures, recipes, clips, keys, maps and numbers from `crates/prism-games/data/` (`--data DIR|FILE.pak` to read them
+  from outside the program); all golden hashes are unchanged.
 - MIT licence (`LICENSE`, `license = "MIT"` in the manifests).
 - Agent interface (M4): `--report PATH` (JSON outcome of a run), `--input FILE` (scripted key events),
   `--dump-state PATH [--dump-at FRAME]` (readable world snapshot via the opt-in `Dump` trait and `Scene::on_dump`),
