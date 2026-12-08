@@ -158,8 +158,8 @@ The platformer is made entirely this way: `prism_demo --data crates/prism-games/
 (looks and parts), `platformer.clips` (animation), `platformer.inputmap` (keys) or `level.txt` (the map: saving it builds the
 level again) while it runs. The same run read from the folder, from a `.pak` or from inside the program ends in the same
 state hash.
-The arena reads its pictures, sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`) and default map
-(`default.map`) the same way (`prism_arena --data crates/prism-games/data/arena`); what spawns during play (enemies,
+The arena reads its pictures, sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`), default map
+(`default.map`) and numbers (`arena.balance`, below) the same way (`prism_arena --data crates/prism-games/data/arena`); what spawns during play (enemies,
 bullets, pickups) is still built by the game's code, because spawning from a prefab allocates and the arena must not
 allocate in a steady frame.
 
@@ -223,3 +223,31 @@ content.component::<Pickup>("Pickup");
 A component with enums, names looked up elsewhere or computed fields implements `Load` by hand (see `Collider` in
 `content.rs`). From code, `content.spawn_scene(&mut world, "arena")` builds a scene and
 `content.spawn_prefab(&mut world, "coin", &[("at", "120,150")])` builds one prefab.
+
+## A game's own file kind: `arena.balance`
+
+A game can define a file kind of its own with the same reader (`prism::textfmt`: header, comments, located errors with
+a fix). The arena's numbers are one: `prism balance 1`, then blocks. A block's settings can follow its name and continue
+on indented lines under it.
+
+```text
+prism balance 1
+tuning
+  player_hp=100 player_speed=230 fire_interval=0.14 ...      # every setting is required and above 0
+
+enemy drone                                                   # the order is the kind number: art/enemy0.png
+  behavior=chase radius=10 hp=2 speed=150 accel=900 mass=0.6
+  contact_damage=8 score=10 drop_chance=0.06 color=#FF4D5E
+  cost=1 min_wave=1 weight=10
+
+enemy splitter
+  behavior=chase radius=15 hp=7 speed=90 accel=600 mass=2 ...
+  split_into=3 split_type=drone                               # an enemy is named by its name, not its number
+
+pickup rapid color=#FFE14D duration=10 weight=4               # health, rapid, spread and nova: the four the code knows
+```
+
+Mistakes are reported like any other data file (`arena.balance:24:31: enemy brute: hp must be more than 0` and a
+`fix:`), a missing tuning number is an error rather than a zero, and `drone2` where `drone` was meant is caught with a
+suggestion. While the game runs from a folder, a saved edit prints one line and applies from the next run (a changed
+number of enemies needs a restart because every kind has its own picture).

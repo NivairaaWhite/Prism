@@ -13,9 +13,9 @@
 //! (brief invulnerability) | P = pause | Enter/click = start & retry | T = title (game over
 //! screen) | F1/F2 = debug | Esc = quit
 //!
-//! Structure: `data.rs` (enemy/pickup tables, tuning, wave planner, map validation: plain data), this file (scenes:
+//! Structure: `data.rs` (the balance file's loader, wave planner, map validation: plain data), this file (scenes:
 //! Title -> Play -> GameOver -> Play ...), and the files in `crates/prism-games/data/arena/`: the pictures (`art/*.png`),
-//! sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`) and the default map (`default.map`). They are inside
+//! sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`), the numbers (`arena.balance`) and the default map (`default.map`). They are inside
 //! the program; `--data DIR` (or `FILE.pak`) reads them from outside instead, and edits to a folder show while it runs.
 //! `art.rs` draws the pictures once (tests only): a test checks the PNG files are what it draws.
 
@@ -34,14 +34,14 @@ use prism::prelude::*;
 
 use crate::source;
 use data::{
-    ArenaMap, Behavior, ENEMIES, ENEMY_TYPES, EnemyDef, FlowField, PICKUP_KINDS, PICKUPS, PickupKind, TILE, Tuning,
-    layer, load_map, parse_map, parse_map_in, plan_wave_into, player_frame_for,
+    ArenaMap, Behavior, EnemyDef, FlowField, MAX_ENEMY_KINDS, PICKUP_KINDS, PickupKind, Rules, TILE, Tuning, layer,
+    load_map, parse_map, parse_map_in, plan_wave_into, player_frame_for,
 };
 
 /// The game's files, inside the program. `--data DIR` (or a `.pak`) reads them from outside instead.
 const FILES: &[(&str, &[u8])] = source::embed!(
     "arena":
-    "arena.clips", "arena.inputmap", "default.map",
+    "arena.clips", "arena.inputmap", "arena.balance", "default.map",
     "art/player.png", "art/wall.png", "art/floor0.png", "art/floor1.png", "art/floor2.png", "art/floor3.png",
     "art/enemy0.png", "art/enemy1.png", "art/enemy2.png", "art/enemy3.png", "art/enemy4.png",
     "art/pickup0.png", "art/pickup1.png", "art/pickup2.png", "art/pickup3.png",
@@ -96,23 +96,23 @@ struct Art {
     floor: [TextureId; FLOOR_VARIANTS],
     wall: TextureId,
     player: TextureId,
-    enemy: [TextureId; ENEMY_TYPES],
+    enemy: [TextureId; MAX_ENEMY_KINDS],
     bullet_player: TextureId,
     bullet_enemy: TextureId,
-    pickup: [TextureId; PICKUPS.len()],
+    pickup: [TextureId; PICKUP_KINDS.len()],
     marker: TextureId,
 }
 
 impl Art {
     /// Reads every picture of `art/` and registers it as a texture (once per run).
-    fn load(&mut self, e: &mut Engine, c: &mut Content) -> Result<(), ParseError> {
+    fn load(&mut self, e: &mut Engine, c: &mut Content, enemy_kinds: usize) -> Result<(), ParseError> {
         let mut texture = |name: &str| c.load_texture(e, name, &format!("art/{name}.png"));
         for (i, slot) in self.floor.iter_mut().enumerate() {
             *slot = texture(&format!("floor{i}"))?;
         }
         self.wall = texture("wall")?;
         self.player = texture("player")?;
-        for (t, slot) in self.enemy.iter_mut().enumerate() {
+        for (t, slot) in self.enemy.iter_mut().take(enemy_kinds).enumerate() {
             *slot = texture(&format!("enemy{t}"))?;
         }
         self.bullet_player = texture("bullet_player")?;
@@ -128,7 +128,8 @@ impl Art {
 /// Lives for the whole app run and is shared by all three scenes.
 struct Session {
     map: ArenaMap,
-    tuning: Tuning,
+    /// The numbers of `arena.balance`. A run keeps the ones it started with.
+    rules: Rc<Rules>,
     difficulty: f32,
     seed: u64,
     autopilot: bool,
@@ -175,7 +176,7 @@ impl Session {
         self.content.load_file("arena.clips")?;
         self.content.load_file("arena.inputmap")?;
         self.content.bind_inputs(&mut e.input, "arena")?;
-        self.art.load(e, &mut self.content)?;
+        self.art.load(e, &mut self.content, self.rules.enemies.len())?;
         self.read_sheets()
     }
 
@@ -195,11 +196,26 @@ impl Session {
 
     /// Once per frame: picks up edits to the files (when running from a folder). Pictures change on the spot.
     fn poll(&mut self, e: &mut Engine) {
-        if self.content.poll(e).reloaded.iter().any(|f| f == "arena.clips")
+        let reload = self.content.poll(e);
+        if reload.reloaded.iter().any(|f| f == "arena.clips")
             && let Err(err) = self.read_sheets()
         {
             eprintln!("{err}");
         }
+        if reload.other.iter().any(|f| f == "arena.balance") {
+            match self.read_rules() {
+                Ok(rules) if rules.enemies.len() == self.rules.enemies.len() => {
+                    self.rules = Rc::new(rules);
+                    eprintln!("[arena] new numbers from arena.balance: they apply from the next run");
+                }
+                Ok(_) => eprintln!("[arena] arena.balance has another number of enemies: restart the game to use it"),
+                Err(err) => eprintln!("{err}"),
+            }
+        }
+    }
+
+    fn read_rules(&self) -> Result<Rules, ParseError> {
+        Rules::parse("arena.balance", &self.content.read_text("arena.balance")?)
     }
 }
 
@@ -400,6 +416,8 @@ struct BulletSpec {
 struct PlayScene {
     s: SessionPtr,
     tune: Tuning,
+    /// The numbers this run plays by (`arena.balance`, as they were when it started).
+    rules: Rc<Rules>,
     rng: Rng,
     flow: FlowField,
     player: Entity,
@@ -447,16 +465,18 @@ struct Foe {
     id: Entity,
     pos: Vec2,
     vel: Vec2,
-    def: &'static EnemyDef,
+    def: EnemyDef,
     d: f32,
 }
 
 impl PlayScene {
     fn new(s: SessionPtr) -> Self {
-        let tune = s.borrow().tuning;
+        let rules = s.borrow().rules.clone();
+        let tune = rules.tuning;
         PlayScene {
             s,
             tune,
+            rules,
             rng: Rng::default(),
             flow: FlowField::default(),
             player: NULL_ENTITY,
@@ -604,7 +624,7 @@ impl PlayScene {
             else {
                 continue;
             };
-            let d = &ENEMIES[en.kind];
+            let d = self.rules.enemies[en.kind];
             if (pos - ppos).length() <= d.radius + self.tune.player_radius + 1.5 {
                 hit = Some((d.contact_damage, (ppos - pos).normalized()));
                 break;
@@ -796,7 +816,7 @@ impl PlayScene {
             let s = self.s.borrow();
             (s.art, s.difficulty, s.enemy_anim.clone())
         };
-        let d = &ENEMIES[kind];
+        let d = self.rules.enemies[kind];
         let en = e.world.create();
         e.world.insert(en, Transform::new(pos));
         e.world.insert(en, Velocity::default());
@@ -895,7 +915,7 @@ impl PlayScene {
             ) else {
                 continue;
             };
-            let d: &EnemyDef = &ENEMIES[en.kind];
+            let d: EnemyDef = self.rules.enemies[en.kind];
             en.flash = maxf(0.0, en.flash - dt);
 
             let mut desired = Vec2::ZERO;
@@ -1015,7 +1035,7 @@ impl PlayScene {
         ) else {
             return;
         };
-        let d = &ENEMIES[en.kind];
+        let d = self.rules.enemies[en.kind];
         en.hp -= dmg;
         en.flash = 0.07;
         if let Some(v) = e.world.get_mut::<Velocity>(id) {
@@ -1025,7 +1045,7 @@ impl PlayScene {
         if let Some(slot) = e.world.get_mut::<Enemy>(id) {
             *slot = en;
         }
-        burst(e, pos, Puff::new(3, d.color, 150.0, 4.0, 0.25).square());
+        burst(e, pos, Puff::new(3, d.color.0, 150.0, 4.0, 0.25).square());
         if dead {
             self.kill_enemy(e, id);
         }
@@ -1037,7 +1057,7 @@ impl PlayScene {
         else {
             return;
         };
-        let d = &ENEMIES[en.kind];
+        let d = self.rules.enemies[en.kind];
         e.world.destroy(id); // gone before anything below adds entities
 
         self.kills += 1;
@@ -1047,7 +1067,7 @@ impl PlayScene {
         self.combo = (1 + self.chain / 4).min(5);
         self.score += d.score * self.combo;
 
-        burst(e, pos, Puff::new((8.0 + d.radius) as u32, d.color, 260.0, 7.0, 0.55));
+        burst(e, pos, Puff::new((8.0 + d.radius) as u32, d.color.0, 260.0, 7.0, 0.55));
         burst(e, pos, Puff::new(6, 0xFFFFFF, 200.0, 4.0, 0.3).square());
         e.camera.add_trauma(if d.radius > 14.0 { 0.28 } else { 0.08 });
         if d.radius > 14.0 {
@@ -1073,11 +1093,11 @@ impl PlayScene {
     }
 
     fn drop_pickup(&mut self, e: &mut Engine, pos: Vec2) {
-        let total: i32 = PICKUPS.iter().map(|p| p.weight).sum();
+        let total: i32 = self.rules.pickups.iter().map(|p| p.weight).sum();
         let mut pick = self.rng.range_int(0, total - 1);
         let mut kind = PickupKind::Nova;
         for k in PICKUP_KINDS {
-            pick -= k.def().weight;
+            pick -= self.rules.pickups[k as usize].weight;
             if pick < 0 {
                 kind = k;
                 break;
@@ -1100,18 +1120,18 @@ impl PlayScene {
 
     fn collect(&mut self, e: &mut Engine, kind: PickupKind) {
         let pos = e.world.get::<Transform>(self.player).map_or(Vec2::ZERO, |t| t.position);
-        burst(e, pos, Puff::new(16, kind.def().color, 240.0, 6.0, 0.5));
+        burst(e, pos, Puff::new(16, self.rules.pickups[kind as usize].color.0, 240.0, 6.0, 0.5));
         match kind {
             PickupKind::Health => {
                 self.hp = minf(self.tune.player_hp, self.hp + 30.0);
                 self.show_toast("+30 HP");
             }
             PickupKind::Rapid => {
-                self.rapid_t = kind.def().duration;
+                self.rapid_t = self.rules.pickups[kind as usize].duration;
                 self.show_toast("RAPID FIRE");
             }
             PickupKind::Spread => {
-                self.spread_t = kind.def().duration;
+                self.spread_t = self.rules.pickups[kind as usize].duration;
                 self.show_toast("SPREAD SHOT");
             }
             PickupKind::Nova => {
@@ -1187,7 +1207,14 @@ impl PlayScene {
                 self.in_intermission = false;
                 self.wave += 1;
                 let difficulty = self.s.borrow().difficulty;
-                plan_wave_into(self.wave, difficulty, self.tune.max_wave_units, &mut self.rng, &mut self.queue);
+                plan_wave_into(
+                    &self.rules.enemies,
+                    self.wave,
+                    difficulty,
+                    self.tune.max_wave_units,
+                    &mut self.rng,
+                    &mut self.queue,
+                );
                 self.qpos = 0;
                 self.spawn_t = 0.2;
                 self.banner_t = 2.0;
@@ -1221,7 +1248,13 @@ impl PlayScene {
         let mut foes = std::mem::take(&mut self.foes);
         foes.clear();
         e.world.each_ref::<(&Enemy, &Transform, &Velocity)>(|id, (en, t, v)| {
-            foes.push(Foe { id, pos: t.position, vel: v.linear, def: &ENEMIES[en.kind], d: (t.position - p).length() });
+            foes.push(Foe {
+                id,
+                pos: t.position,
+                vel: v.linear,
+                def: self.rules.enemies[en.kind],
+                d: (t.position - p).length(),
+            });
         });
         foes.sort_by(|a, b| {
             if a.d != b.d { a.d.partial_cmp(&b.d).unwrap_or(Ordering::Equal) } else { a.id.pack().cmp(&b.id.pack()) }
@@ -1627,15 +1660,15 @@ impl Scene for PlayScene {
         }
         let mut py = m + 30.0 * ui;
         for (name, remaining, color) in [
-            ("RAPID", self.rapid_t, PICKUPS[PickupKind::Rapid as usize].color),
-            ("SPREAD", self.spread_t, PICKUPS[PickupKind::Spread as usize].color),
+            ("RAPID", self.rapid_t, self.rules.pickups[PickupKind::Rapid as usize].color),
+            ("SPREAD", self.spread_t, self.rules.pickups[PickupKind::Spread as usize].color),
         ] {
             if remaining <= 0.0 {
                 continue;
             }
             let s = fmt_buf(&mut self.txt, format_args!("{name} {}", remaining.ceil() as i32));
             let sz = r.measure_text(s, ui);
-            text_shadow(r, s, vec2(ww - sz.x - m, py), hex(color), ui);
+            text_shadow(r, s, vec2(ww - sz.x - m, py), hex(color.0), ui);
             py += 11.0 * ui;
         }
 
@@ -1831,6 +1864,9 @@ impl Game for Arena {
     fn make_scene(common: &CommonOptions, o: &ArenaOptions) -> Result<Box<dyn Scene>, String> {
         let mut content = Content::new();
         content.set_source(source::open(o.data.as_deref(), FILES).map_err(|e| e.to_string())?);
+        let rules = Rules::parse("arena.balance", &content.read_text("arena.balance").map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        content.watch("arena.balance"); // an edit while the game runs applies from the next run
         let map = match &o.map_rows {
             Some(rows) => parse_map(rows).map_err(|err| format!("invalid map: {err}"))?,
             None => {
@@ -1841,7 +1877,7 @@ impl Game for Arena {
         };
         let session = Rc::new(RefCell::new(Session {
             map,
-            tuning: Tuning::default(),
+            rules: Rc::new(rules),
             difficulty: o.difficulty as f32 / 100.0,
             seed: common.seed,
             autopilot: common.autopilot,

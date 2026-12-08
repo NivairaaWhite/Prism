@@ -2,15 +2,17 @@
 //! the engine's `World`/`Renderer`, so it can be tested in isolation and changed without touching
 //! game logic:
 //!
-//! * to add an enemy:  add a row to [`ENEMIES`] (and a row to the art in `art.rs`)
-//! * to add a pickup:  add a [`PickupKind`] + a row to [`PICKUPS`], handle it in `PlayScene::collect`
+//! * to add an enemy:  add a block to `data/arena/arena.balance` and a picture `art/enemyN.png` (see [`Rules`])
+//! * to add a pickup:  add a [`PickupKind`] and a `pickup` line to `arena.balance`, handle it in `PlayScene::collect`
 //! * to add a map:     write an ASCII file and pass `--map file.txt` (`#` wall, `.` floor,
 //!   `P` player start, `S` enemy spawn point; validated on load)
 
 use std::fs;
 
 use prism::diag::{ParseError, column_of};
+use prism::impl_load;
 use prism::prelude::*;
+use prism::textfmt::{Doc, Fields, Pair, Tok, Value, expect_words};
 
 pub const TILE: f32 = 32.0;
 
@@ -26,9 +28,10 @@ pub mod layer {
 
 // ───────────────────────────── enemies ─────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Behavior {
     /// Run straight at the player.
+    #[default]
     Chase,
     /// Hold a distance, strafe, shoot when there is a clear line of sight.
     Kite,
@@ -36,7 +39,7 @@ pub enum Behavior {
     Charge,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EnemyDef {
     pub behavior: Behavior,
     pub radius: f32,
@@ -52,8 +55,8 @@ pub struct EnemyDef {
     pub min_wave: i32,
     /// Relative likelihood once allowed.
     pub weight: i32,
-    /// `0xRRGGBB`, used for particles.
-    pub color: u32,
+    /// Used for particles.
+    pub color: Rgb,
     pub drop_chance: f32,
     // Kite
     pub keep_distance: f32,
@@ -70,129 +73,6 @@ pub struct EnemyDef {
     pub split_type: usize,
 }
 
-impl EnemyDef {
-    const BASE: EnemyDef = EnemyDef {
-        behavior: Behavior::Chase,
-        radius: 0.0,
-        hp: 0.0,
-        speed: 0.0,
-        accel: 0.0,
-        mass: 0.0,
-        contact_damage: 0.0,
-        score: 0,
-        cost: 0,
-        min_wave: 0,
-        weight: 0,
-        color: 0,
-        drop_chance: 0.0,
-        keep_distance: 0.0,
-        fire_interval: 0.0,
-        bullet_speed: 0.0,
-        bullet_damage: 0.0,
-        windup: 0.0,
-        dash_speed: 0.0,
-        dash_time: 0.0,
-        recover: 0.0,
-        split_into: 0,
-        split_type: 0,
-    };
-}
-
-/// The index of a row is the enemy's type id (also the index of its art in `art.rs`).
-pub const ENEMIES: [EnemyDef; 5] = [
-    EnemyDef {
-        behavior: Behavior::Chase,
-        radius: 10.0,
-        hp: 2.0,
-        speed: 150.0,
-        accel: 900.0,
-        mass: 0.6,
-        contact_damage: 8.0,
-        score: 10,
-        cost: 1,
-        min_wave: 1,
-        weight: 10,
-        color: 0xFF4D5E,
-        drop_chance: 0.06,
-        ..EnemyDef::BASE
-    },
-    EnemyDef {
-        behavior: Behavior::Chase,
-        radius: 18.0,
-        hp: 14.0,
-        speed: 70.0,
-        accel: 500.0,
-        mass: 5.0,
-        contact_damage: 20.0,
-        score: 60,
-        cost: 5,
-        min_wave: 3,
-        weight: 4,
-        color: 0xB05CFF,
-        drop_chance: 0.25,
-        ..EnemyDef::BASE
-    },
-    EnemyDef {
-        behavior: Behavior::Kite,
-        radius: 12.0,
-        hp: 5.0,
-        speed: 110.0,
-        accel: 700.0,
-        mass: 1.0,
-        contact_damage: 6.0,
-        score: 35,
-        cost: 3,
-        min_wave: 2,
-        weight: 6,
-        color: 0x4DFF88,
-        drop_chance: 0.15,
-        keep_distance: 230.0,
-        fire_interval: 1.7,
-        bullet_speed: 300.0,
-        bullet_damage: 10.0,
-        ..EnemyDef::BASE
-    },
-    EnemyDef {
-        behavior: Behavior::Chase,
-        radius: 15.0,
-        hp: 7.0,
-        speed: 90.0,
-        accel: 600.0,
-        mass: 2.0,
-        contact_damage: 12.0,
-        score: 40,
-        cost: 4,
-        min_wave: 4,
-        weight: 4,
-        color: 0xFF9F1C,
-        drop_chance: 0.10,
-        split_into: 3,
-        split_type: 0,
-        ..EnemyDef::BASE
-    },
-    EnemyDef {
-        behavior: Behavior::Charge,
-        radius: 12.0,
-        hp: 6.0,
-        speed: 100.0,
-        accel: 800.0,
-        mass: 1.2,
-        contact_damage: 18.0,
-        score: 50,
-        cost: 4,
-        min_wave: 5,
-        weight: 3,
-        color: 0xFFE14D,
-        drop_chance: 0.15,
-        windup: 0.55,
-        dash_speed: 520.0,
-        dash_time: 0.35,
-        recover: 0.7,
-        ..EnemyDef::BASE
-    },
-];
-pub const ENEMY_TYPES: usize = ENEMIES.len();
-
 // ───────────────────────────── pickups ─────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,30 +85,20 @@ pub enum PickupKind {
 
 pub const PICKUP_KINDS: [PickupKind; 4] = [PickupKind::Health, PickupKind::Rapid, PickupKind::Spread, PickupKind::Nova];
 
-#[derive(Clone, Copy, Debug)]
+/// What `arena.balance` calls each kind, in the order of [`PICKUP_KINDS`].
+const PICKUP_NAMES: [&str; 4] = ["health", "rapid", "spread", "nova"];
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct PickupDef {
-    pub color: u32,
+    pub color: Rgb,
     /// Seconds of effect (0 = instant).
     pub duration: f32,
     pub weight: i32,
 }
 
-pub const PICKUPS: [PickupDef; 4] = [
-    PickupDef { color: 0x4DFF88, duration: 0.0, weight: 6 },
-    PickupDef { color: 0xFFE14D, duration: 10.0, weight: 4 },
-    PickupDef { color: 0x4DD2FF, duration: 10.0, weight: 4 },
-    PickupDef { color: 0xFF4DD2, duration: 0.0, weight: 2 },
-];
-
-impl PickupKind {
-    pub fn def(self) -> &'static PickupDef {
-        &PICKUPS[self as usize]
-    }
-}
-
 // ───────────────────────────── tuning ─────────────────────────────
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Tuning {
     pub player_radius: f32,
     pub player_hp: f32,
@@ -253,29 +123,253 @@ pub struct Tuning {
     pub pickup_life: f32,
 }
 
-impl Default for Tuning {
-    fn default() -> Self {
-        Tuning {
-            player_radius: 11.0,
-            player_hp: 100.0,
-            player_speed: 230.0,
-            player_accel: 2600.0,
-            fire_interval: 0.14,
-            bullet_speed: 780.0,
-            bullet_damage: 1.0,
-            bullet_life: 1.1,
-            bullet_radius: 4.5,
-            dash_speed: 560.0,
-            dash_time: 0.14,
-            dash_cooldown: 0.9,
-            dash_invuln: 0.3,
-            hurt_invuln: 0.7,
-            max_enemies: 60,
-            max_wave_units: 36,
-            intermission: 2.5,
-            pickup_life: 10.0,
+// ───────────────────────────── the numbers: arena.balance ─────────────────────────────
+
+/// The most kinds of enemy a balance file may define (each needs its own `art/enemyN.png`).
+pub const MAX_ENEMY_KINDS: usize = 16;
+
+/// A colour written `#RRGGBB`, kept as `0xRRGGBB`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rgb(pub u32);
+
+impl Value for Rgb {
+    const EXPECTED: &'static str = "a colour, #RRGGBB";
+    const EXAMPLE: &'static str = "#FFB703";
+    fn parse(s: &str) -> Option<Rgb> {
+        let hex = s.strip_prefix('#')?;
+        (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| Rgb(u32::from_str_radix(hex, 16).unwrap_or(0)))
+    }
+}
+
+impl Value for Behavior {
+    const EXPECTED: &'static str = "chase, kite or charge";
+    const EXAMPLE: &'static str = "chase";
+    fn parse(s: &str) -> Option<Behavior> {
+        Some(match s {
+            "chase" => Behavior::Chase,
+            "kite" => Behavior::Kite,
+            "charge" => Behavior::Charge,
+            _ => return None,
+        })
+    }
+}
+
+impl_load!(Tuning {
+    player_radius,
+    player_hp,
+    player_speed,
+    player_accel,
+    fire_interval,
+    bullet_speed,
+    bullet_damage,
+    bullet_life,
+    bullet_radius,
+    dash_speed,
+    dash_time,
+    dash_cooldown,
+    dash_invuln,
+    hurt_invuln,
+    max_enemies,
+    max_wave_units,
+    intermission,
+    pickup_life,
+});
+
+impl_load!(EnemyDef {
+    behavior,
+    radius,
+    hp,
+    speed,
+    accel,
+    mass,
+    contact_damage,
+    score,
+    cost,
+    min_wave,
+    weight,
+    color,
+    drop_chance,
+    keep_distance,
+    fire_interval,
+    bullet_speed,
+    bullet_damage,
+    windup,
+    dash_speed,
+    dash_time,
+    recover,
+    split_into,
+});
+
+impl_load!(PickupDef { color, duration, weight });
+
+/// Every number the game plays by: the contents of `arena.balance`.
+#[derive(Clone, Debug)]
+pub struct Rules {
+    pub tuning: Tuning,
+    /// Row N is enemy kind N, drawn by `art/enemyN.png`.
+    pub enemies: Vec<EnemyDef>,
+    /// Indexed by `PickupKind as usize`.
+    pub pickups: Vec<PickupDef>,
+}
+
+/// What an enemy's numbers must satisfy: the setting at fault and what is wrong with it.
+fn check_enemy(d: &EnemyDef) -> Result<(), (&'static str, &'static str)> {
+    for (key, v) in [("radius", d.radius), ("hp", d.hp), ("speed", d.speed), ("accel", d.accel), ("mass", d.mass)] {
+        if v <= 0.0 {
+            return Err((key, "must be more than 0"));
         }
     }
+    if d.cost < 1 || d.weight < 1 || d.min_wave < 1 {
+        return Err(("cost", "must be at least 1, and so must weight and min_wave"));
+    }
+    if !(0.0..=1.0).contains(&d.drop_chance) {
+        return Err(("drop_chance", "must be from 0 to 1"));
+    }
+    match d.behavior {
+        Behavior::Kite if d.keep_distance <= 0.0 || d.fire_interval <= 0.0 || d.bullet_speed <= 0.0 => {
+            Err(("behavior", "kite needs keep_distance, fire_interval and bullet_speed above 0"))
+        }
+        Behavior::Charge if d.windup <= 0.0 || d.dash_speed <= 0.0 || d.dash_time <= 0.0 || d.recover <= 0.0 => {
+            Err(("behavior", "charge needs windup, dash_speed, dash_time and recover above 0"))
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Rules {
+    /// Reads a balance file. Every mistake is reported with its place and a fix; nothing is guessed (a missing tuning
+    /// number is an error, not a zero).
+    ///
+    /// # Errors
+    /// A [`ParseError`] for the first problem found.
+    pub fn parse(file: &str, text: &str) -> Result<Rules, ParseError> {
+        let doc = Doc::parse(file, text, &[("balance", 1)])?;
+        let blocks = doc.blocks()?;
+        let names: Vec<&str> = blocks
+            .iter()
+            .filter(|(h, _)| h.toks[0].text == "enemy")
+            .filter_map(|(h, _)| h.toks.get(1).map(|t| t.text.as_str()))
+            .collect();
+        let content = Content::new(); // only because `Load` asks for one
+        let (mut tuning, mut enemies) = (None, Vec::new());
+        let mut pickups: [Option<PickupDef>; 4] = [None; 4];
+        for (head, lines) in &blocks {
+            let word = &head.toks[0];
+            // the block's settings may follow its name on the same line, and continue on indented lines under it
+            let named = if word.text == "tuning" { 1 } else { 2 };
+            if head.toks.len() < named {
+                expect_words(head, named, &format!("{} NAME", word.text))?;
+            }
+            let toks: Vec<Tok> = head.toks[named.min(head.toks.len())..]
+                .iter()
+                .chain(lines.iter().flat_map(|l| &l.toks))
+                .cloned()
+                .collect();
+            let pairs = Pair::parse_all(&toks)?;
+            match word.text.as_str() {
+                "tuning" => {
+                    let mut f = Fields::new("tuning", word, &pairs);
+                    let t = Tuning::load(&mut f, &content)?;
+                    f.finish()?;
+                    let t_values = [
+                        t.player_radius,
+                        t.player_hp,
+                        t.player_speed,
+                        t.player_accel,
+                        t.fire_interval,
+                        t.bullet_speed,
+                        t.bullet_damage,
+                        t.bullet_life,
+                        t.bullet_radius,
+                        t.dash_speed,
+                        t.dash_time,
+                        t.dash_cooldown,
+                        t.dash_invuln,
+                        t.hurt_invuln,
+                        t.max_enemies as f32,
+                        t.max_wave_units as f32,
+                        t.intermission,
+                        t.pickup_life,
+                    ];
+                    if t_values.iter().any(|&v| v <= 0.0) {
+                        return Err(word.error(
+                            "a number of tuning is missing or not above 0",
+                            "give every setting a value above 0 (see the other games' files)",
+                        ));
+                    }
+                    if tuning.replace(t).is_some() {
+                        return Err(word.error("there is more than one tuning block", "keep one"));
+                    }
+                }
+                "enemy" => {
+                    let mut f = Fields::new("enemy", word, &pairs);
+                    let mut d = EnemyDef::load(&mut f, &content)?;
+                    if let Some(target) = f.word("split_type") {
+                        let Some(kind) = names.iter().position(|n| *n == target.text) else {
+                            return Err(target.error(
+                                format!("there is no enemy named '{}'", target.text),
+                                prism::textfmt::one_of(&target.text, names.iter().copied()),
+                            ));
+                        };
+                        d.split_type = kind;
+                    }
+                    f.finish()?;
+                    if let Err((key, why)) = check_enemy(&d) {
+                        return Err(f.error_at(
+                            key,
+                            format!("enemy {}: {key} {why}", head.toks[1].text),
+                            "change the number",
+                        ));
+                    }
+                    if d.split_into > 0 && d.split_type == enemies.len() {
+                        return Err(f.error_at("split_type", "an enemy cannot split into itself", "name another kind"));
+                    }
+                    enemies.push(d);
+                }
+                "pickup" => {
+                    let name = &head.toks[1];
+                    let Some(k) = PICKUP_NAMES.iter().position(|n| *n == name.text) else {
+                        return Err(name.error(
+                            format!("'{}' is not a kind of pickup", name.text),
+                            prism::textfmt::one_of(&name.text, PICKUP_NAMES),
+                        ));
+                    };
+                    let mut f = Fields::new("pickup", word, &pairs);
+                    let p = PickupDef::load(&mut f, &content)?;
+                    f.finish()?;
+                    if p.weight < 1 {
+                        return Err(f.error_at("weight", "must be at least 1", "give the pickup a weight"));
+                    }
+                    pickups[k] = Some(p);
+                }
+                other => {
+                    let fix = prism::textfmt::one_of(other, ["tuning", "enemy", "pickup"]);
+                    return Err(word.error(format!("'{other}' is not a block this file has"), fix));
+                }
+            }
+        }
+        let missing = |what: &str| ParseError::whole(file, format!("has no {what}"), format!("add a {what} block"));
+        let tuning = tuning.ok_or_else(|| missing("tuning"))?;
+        if enemies.is_empty() || enemies.len() > MAX_ENEMY_KINDS {
+            return Err(ParseError::whole(
+                file,
+                format!("has {} enemy blocks", enemies.len()),
+                format!("define 1 to {MAX_ENEMY_KINDS}"),
+            ));
+        }
+        let mut found = Vec::new();
+        for (k, p) in pickups.iter().enumerate() {
+            found.push(p.ok_or_else(|| missing(&format!("`pickup {}` line", PICKUP_NAMES[k])))?);
+        }
+        Ok(Rules { tuning, enemies, pickups: found })
+    }
+}
+
+/// The arena's own numbers, the file the game starts from (for tests).
+#[cfg(test)]
+pub fn builtin_rules() -> Rules {
+    Rules::parse("arena.balance", include_str!("../../data/arena/arena.balance")).unwrap_or_else(|e| panic!("{e}"))
 }
 
 // ───────────────────────────── waves ─────────────────────────────
@@ -291,22 +385,29 @@ pub fn wave_budget(wave: i32, difficulty: f32) -> i32 {
 /// costs never exceeds the budget (except for the single forced fallback unit when even the
 /// cheapest allowed type does not fit).
 #[allow(dead_code)] // by-value convenience; the game itself plans into a reused list
-pub fn plan_wave(wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng) -> Vec<usize> {
+pub fn plan_wave(enemies: &[EnemyDef], wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng) -> Vec<usize> {
     let mut plan = Vec::new();
-    plan_wave_into(wave, difficulty, max_units, rng, &mut plan);
+    plan_wave_into(enemies, wave, difficulty, max_units, rng, &mut plan);
     plan
 }
 
 /// [`plan_wave`] into a caller-owned list (cleared first), so planning a wave reuses the list's allocation.
-pub fn plan_wave_into(wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng, plan: &mut Vec<usize>) {
+pub fn plan_wave_into(
+    enemies: &[EnemyDef],
+    wave: i32,
+    difficulty: f32,
+    max_units: i32,
+    rng: &mut Rng,
+    plan: &mut Vec<usize>,
+) {
     plan.clear();
     let mut budget = wave_budget(wave, difficulty);
     let limit = max_units.max(1) as usize;
     while plan.len() < limit {
         let mut total = 0;
-        let mut candidates = [0usize; ENEMY_TYPES];
+        let mut candidates = [0usize; MAX_ENEMY_KINDS];
         let mut n = 0;
-        for (t, def) in ENEMIES.iter().enumerate() {
+        for (t, def) in enemies.iter().enumerate() {
             if def.min_wave <= wave && def.cost <= budget && def.weight > 0 {
                 candidates[n] = t;
                 n += 1;
@@ -319,14 +420,14 @@ pub fn plan_wave_into(wave: i32, difficulty: f32, max_units: i32, rng: &mut Rng,
         let mut pick = rng.range_int(0, total - 1);
         let mut chosen = candidates[n - 1];
         for &c in &candidates[..n] {
-            pick -= ENEMIES[c].weight;
+            pick -= enemies[c].weight;
             if pick < 0 {
                 chosen = c;
                 break;
             }
         }
         plan.push(chosen);
-        budget -= ENEMIES[chosen].cost;
+        budget -= enemies[chosen].cost;
     }
     if plan.is_empty() {
         plan.push(0);
@@ -709,29 +810,62 @@ mod tests {
         ])
     }
 
+    /// The file as it is, with `from` changed to `to` once.
+    fn edited(from: &str, to: &str) -> String {
+        let text = include_str!("../../data/arena/arena.balance");
+        assert!(text.contains(from), "{from}");
+        text.replacen(from, to, 1)
+    }
+
+    fn error_of(text: &str) -> String {
+        Rules::parse("arena.balance", text).expect_err("should be refused").to_string()
+    }
+
     #[test]
-    fn enemy_table_is_consistent() {
-        for (i, d) in ENEMIES.iter().enumerate() {
-            assert!(d.radius > 0.0 && d.hp > 0.0 && d.speed > 0.0 && d.accel > 0.0 && d.mass > 0.0, "enemy {i}");
-            assert!(d.cost > 0 && d.weight > 0 && d.min_wave >= 1, "enemy {i}");
-            assert!((0.0..=1.0).contains(&d.drop_chance), "enemy {i}");
-            match d.behavior {
-                Behavior::Kite => {
-                    assert!(d.keep_distance > 0.0 && d.fire_interval > 0.0 && d.bullet_speed > 0.0, "enemy {i}")
-                }
-                Behavior::Charge => {
-                    assert!(d.windup > 0.0 && d.dash_speed > 0.0 && d.dash_time > 0.0 && d.recover > 0.0, "enemy {i}")
-                }
-                Behavior::Chase => {}
-            }
-            if d.split_into > 0 {
-                assert!(d.split_type < ENEMY_TYPES && d.split_type != i, "enemy {i} would split into itself forever");
-            }
-        }
-        for (k, def) in PICKUPS.iter().enumerate() {
-            assert_eq!(PICKUP_KINDS[k].def().color, def.color, "PICKUP_KINDS[{k}] must index PICKUPS[{k}]");
-            assert!(def.weight > 0 && def.color <= 0xFF_FFFF);
-        }
+    fn the_balance_file_is_consistent() {
+        let r = builtin_rules();
+        assert_eq!(r.enemies.len(), 5);
+        assert_eq!(r.pickups.len(), 4);
+        assert_eq!(r.enemies[0].behavior, Behavior::Chase);
+        assert_eq!(r.enemies[2].behavior, Behavior::Kite);
+        assert_eq!(r.enemies[4].behavior, Behavior::Charge);
+        assert_eq!((r.enemies[3].split_into, r.enemies[3].split_type), (3, 0), "the splitter breaks into drones");
+        assert_eq!(r.enemies[0].color, Rgb(0xFF4D5E));
+        assert_eq!(PICKUP_KINDS[PickupKind::Rapid as usize], PickupKind::Rapid);
+        assert_eq!(
+            (r.pickups[PickupKind::Rapid as usize].color, r.pickups[PickupKind::Rapid as usize].duration),
+            (Rgb(0xFFE14D), 10.0)
+        );
+        assert_eq!((r.tuning.player_hp, r.tuning.max_enemies), (100.0, 60));
+    }
+
+    #[test]
+    fn a_bad_balance_file_is_refused_with_its_place_and_a_fix() {
+        let e = error_of(&edited("hp=14", "hp=0"));
+        assert!(
+            e.contains("arena.balance:") && e.contains("enemy brute") && e.contains("hp") && e.contains("more than 0"),
+            "{e}"
+        );
+        let e = error_of(&edited("split_type=drone", "split_type=drone2"));
+        assert!(e.contains("no enemy named 'drone2'") && e.contains("did you mean `drone`"), "{e}");
+        let e = error_of(&edited("split_type=drone", "split_type=splitter"));
+        assert!(e.contains("cannot split into itself"), "{e}");
+        let e = error_of(&edited("keep_distance=230", "keep_distence=230"));
+        assert!(e.contains("unknown setting 'keep_distence'") && e.contains("did you mean `keep_distance`"), "{e}");
+        let e = error_of(&edited("color=#FF4D5E", "color=red"));
+        assert!(e.contains("color must be a colour, #RRGGBB, found 'red'"), "{e}");
+        let e = error_of(&edited("pickup nova ", "pickup nuva "));
+        assert!(e.contains("'nuva' is not a kind of pickup") && e.contains("did you mean `nova`"), "{e}");
+        let e = error_of(&edited("behavior=kite", "behavior=hide"));
+        assert!(e.contains("'hide' is not") || e.contains("must be chase, kite or charge"), "{e}");
+        let e = error_of(&edited("player_hp=100", "player_hq=100"));
+        assert!(e.contains("unknown setting 'player_hq'"), "{e}");
+        let e = error_of(&edited("  player_radius=11 ", "  "));
+        assert!(e.contains("tuning") && e.contains("missing"), "{e}");
+        let e = error_of("prism balance 1\n");
+        assert!(e.contains("has no tuning"), "{e}");
+        let e = error_of("prism balance 1\nboss x\n");
+        assert!(e.contains("'boss' is not a block this file has"), "{e}");
     }
 
     #[test]
@@ -752,13 +886,14 @@ mod tests {
     fn plan_wave_obeys_its_guarantees() {
         for wave in 1..=40 {
             for difficulty in [0.25, 1.0, 4.0] {
+                let enemies = builtin_rules().enemies;
                 let mut rng = Rng::new(1000 + wave as u64);
-                let plan = plan_wave(wave, difficulty, 36, &mut rng);
+                let plan = plan_wave(&enemies, wave, difficulty, 36, &mut rng);
                 assert!(!plan.is_empty() && plan.len() <= 36);
                 let mut cost = 0;
                 for &t in &plan {
-                    assert!(ENEMIES[t].min_wave <= wave || t == 0, "type {t} too early in wave {wave}");
-                    cost += ENEMIES[t].cost;
+                    assert!(enemies[t].min_wave <= wave || t == 0, "type {t} too early in wave {wave}");
+                    cost += enemies[t].cost;
                 }
                 assert!(cost <= wave_budget(wave, difficulty).max(1) || plan.len() == 1, "wave {wave} overspent");
             }
@@ -767,16 +902,17 @@ mod tests {
 
     #[test]
     fn plan_wave_is_deterministic_and_honours_the_unit_cap() {
-        let a = plan_wave(9, 1.0, 36, &mut Rng::new(5));
-        let b = plan_wave(9, 1.0, 36, &mut Rng::new(5));
+        let enemies = builtin_rules().enemies;
+        let a = plan_wave(&enemies, 9, 1.0, 36, &mut Rng::new(5));
+        let b = plan_wave(&enemies, 9, 1.0, 36, &mut Rng::new(5));
         assert_eq!(a, b);
-        assert_eq!(plan_wave(30, 4.0, 3, &mut Rng::new(5)).len(), 3);
-        assert_eq!(plan_wave(30, 4.0, 0, &mut Rng::new(5)).len(), 1, "a cap below 1 still allows one unit");
+        assert_eq!(plan_wave(&enemies, 30, 4.0, 3, &mut Rng::new(5)).len(), 3);
+        assert_eq!(plan_wave(&enemies, 30, 4.0, 0, &mut Rng::new(5)).len(), 1, "a cap below 1 still allows one unit");
     }
 
     #[test]
     fn early_waves_only_contain_drones() {
-        let plan = plan_wave(1, 1.0, 36, &mut Rng::new(3));
+        let plan = plan_wave(&builtin_rules().enemies, 1, 1.0, 36, &mut Rng::new(3));
         assert!(plan.iter().all(|&t| t == 0));
     }
 

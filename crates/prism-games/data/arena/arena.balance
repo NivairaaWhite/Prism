@@ -1,0 +1,51 @@
+prism balance 1
+# The numbers the arena plays by. Distances are in pixels, times in seconds, colours are #RRGGBB (they tint the
+# particles). The game reads this when it starts; run it with `--data DIR`, edit and save while it plays, and the new
+# numbers apply from the next run (die, or press Enter on the game over screen).
+
+tuning
+  player_radius=11 player_hp=100 player_speed=230 player_accel=2600
+  fire_interval=0.14 bullet_speed=780 bullet_damage=1 bullet_life=1.1 bullet_radius=4.5
+  dash_speed=560 dash_time=0.14 dash_cooldown=0.9 dash_invuln=0.3 hurt_invuln=0.7
+  # most enemies alive at once; most enemies in one wave; calm between waves; how long a pickup lies there
+  max_enemies=60 max_wave_units=36 intermission=2.5 pickup_life=10
+
+# Enemies. Their order is their kind number: the first is drawn by art/enemy0.png, the second by art/enemy1.png, and
+# so on (at most 16). behavior is chase, kite (keeps its distance and shoots) or charge (winds up, then dashes).
+# cost is what the enemy takes from a wave's budget, min_wave the first wave it appears in, weight how often it is
+# picked among the enemies allowed. split_into=N split_type=NAME: dies into N of another kind.
+
+enemy drone
+  behavior=chase radius=10 hp=2 speed=150 accel=900 mass=0.6
+  contact_damage=8 score=10 drop_chance=0.06 color=#FF4D5E
+  cost=1 min_wave=1 weight=10
+
+enemy brute
+  behavior=chase radius=18 hp=14 speed=70 accel=500 mass=5
+  contact_damage=20 score=60 drop_chance=0.25 color=#B05CFF
+  cost=5 min_wave=3 weight=4
+
+enemy gunner
+  behavior=kite radius=12 hp=5 speed=110 accel=700 mass=1
+  contact_damage=6 score=35 drop_chance=0.15 color=#4DFF88
+  cost=3 min_wave=2 weight=6
+  keep_distance=230 fire_interval=1.7 bullet_speed=300 bullet_damage=10
+
+enemy splitter
+  behavior=chase radius=15 hp=7 speed=90 accel=600 mass=2
+  contact_damage=12 score=40 drop_chance=0.1 color=#FF9F1C
+  cost=4 min_wave=4 weight=4
+  split_into=3 split_type=drone
+
+enemy charger
+  behavior=charge radius=12 hp=6 speed=100 accel=800 mass=1.2
+  contact_damage=18 score=50 drop_chance=0.15 color=#FFE14D
+  cost=4 min_wave=5 weight=3
+  windup=0.55 dash_speed=520 dash_time=0.35 recover=0.7
+
+# Pickups: the four kinds the game knows. duration is how long the effect lasts (0 = at once), weight how often it
+# drops.
+pickup health color=#4DFF88 duration=0 weight=6
+pickup rapid  color=#FFE14D duration=10 weight=4
+pickup spread color=#4DD2FF duration=10 weight=4
+pickup nova   color=#FF4DD2 duration=0 weight=2

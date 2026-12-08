@@ -1,12 +1,12 @@
 //! Prism Arena: procedural pixel art (no asset files). Everything is drawn at half resolution and
-//! shown at 2x, matching the platformer's look. Row N of `ENEMIES` uses [`make_enemy_sheet`]`(N)`.
+//! shown at 2x, matching the platformer's look. Enemy N of `arena.balance` is drawn by [`make_enemy_sheet`]`(N)`.
 //!
 //! The renderer rotates sprites, but the player is still drawn once per aiming direction (16
 //! frames): the frame nearest the aim angle looks like smooth rotation and keeps the pixel art crisp.
 
 use prism::prelude::*;
 
-use super::data::{ENEMIES, PICKUP_KINDS, PICKUPS, PickupKind};
+use super::data::{PICKUP_KINDS, PickupKind, builtin_rules};
 
 pub const PLAYER_FRAMES: i32 = 16; // aiming directions
 pub const PLAYER_PX: i32 = 16; // frame size in art pixels (shown at 2x)
@@ -144,9 +144,9 @@ pub fn make_player_sheet() -> Image {
 // ───────────────────────────── enemies ─────────────────────────────
 
 pub fn make_enemy_sheet(kind: usize) -> Image {
-    let def = &ENEMIES[kind];
+    let def = builtin_rules().enemies[kind];
     let r = def.radius * 0.5; // art pixels
-    let base = rgb(def.color);
+    let base = rgb(def.color.0);
     let outline = scale(base, 0.38);
     let mut im = Image::new(ENEMY_PX * ENEMY_FRAMES, ENEMY_PX, 0);
 
@@ -299,7 +299,7 @@ pub fn make_bullet(friendly: bool) -> Image {
 
 /// Two frames side by side (the second has a brighter rim) so the `Animator` makes it pulse.
 pub fn make_pickup(kind: PickupKind) -> Image {
-    let col = rgb(PICKUPS[kind as usize].color);
+    let col = rgb(builtin_rules().pickups[kind as usize].color.0);
     let mut im = Image::new(PICKUP_PX * 2, PICKUP_PX, 0);
     for f in 0..2 {
         let mut fr = Image::new(PICKUP_PX, PICKUP_PX, 0);
@@ -439,7 +439,7 @@ mod tests {
         let p = make_player_sheet();
         assert_eq!((p.width, p.height), (PLAYER_PX * PLAYER_FRAMES, PLAYER_PX));
         assert!(ink(&p) > 500);
-        for t in 0..ENEMIES.len() {
+        for t in 0..builtin_rules().enemies.len() {
             let s = make_enemy_sheet(t);
             assert_eq!((s.width, s.height), (ENEMY_PX * ENEMY_FRAMES, ENEMY_PX), "enemy {t}");
             assert!(ink(&s) > 400, "enemy {t}");
@@ -472,8 +472,8 @@ mod tests {
         let mut made: Vec<(String, Image)> =
             vec![("player".into(), make_player_sheet()), ("wall".into(), make_wall_tile())];
         made.extend((0..FLOOR_VARIANTS).map(|v| (format!("floor{v}"), make_floor_tile(v))));
-        made.extend((0..ENEMIES.len()).map(|t| (format!("enemy{t}"), make_enemy_sheet(t))));
-        made.extend((0..PICKUPS.len()).map(|k| (format!("pickup{k}"), make_pickup(PICKUP_KINDS[k]))));
+        made.extend((0..builtin_rules().enemies.len()).map(|t| (format!("enemy{t}"), make_enemy_sheet(t))));
+        made.extend((0..PICKUP_KINDS.len()).map(|k| (format!("pickup{k}"), make_pickup(PICKUP_KINDS[k]))));
         made.push(("bullet_player".into(), make_bullet(true)));
         made.push(("bullet_enemy".into(), make_bullet(false)));
         made.push(("marker".into(), make_spawn_marker()));

@@ -542,3 +542,16 @@ fn a_mistake_in_an_arena_data_file_is_reported_with_its_place_and_stops_the_run(
     let err = text(&out.stderr);
     assert!(err.contains("arena.clips:") && err.contains("fpz") && err.contains("fix:"), "{err}");
 }
+
+#[test]
+fn a_mistake_in_the_arena_numbers_stops_the_game_before_it_starts() {
+    let copy = copy_arena_data("arena_balance");
+    let file = copy.join("arena.balance");
+    let broken = std::fs::read_to_string(&file).unwrap().replacen("hp=14", "hp=0", 1);
+    std::fs::write(&file, broken).unwrap();
+    let out = arena(&["--headless", "--size", "160x90", "--frames", "5", "--data", s(&copy)]);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    let err = text(&out.stderr);
+    assert!(err.contains("arena.balance:") && err.contains("enemy brute: hp must be more than 0"), "{err}");
+    assert!(err.contains("fix:"), "{err}");
+}
