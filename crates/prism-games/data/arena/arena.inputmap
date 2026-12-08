@@ -1,0 +1,7 @@
+prism inputmap 1
+action left    a left
+action right   d right
+action up      w up
+action down    s down
+action dash    space lshift
+action confirm enter space

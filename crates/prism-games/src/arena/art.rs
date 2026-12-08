@@ -6,7 +6,7 @@
 
 use prism::prelude::*;
 
-use super::data::{ENEMIES, PICKUPS, PickupKind};
+use super::data::{ENEMIES, PICKUP_KINDS, PICKUPS, PickupKind};
 
 pub const PLAYER_FRAMES: i32 = 16; // aiming directions
 pub const PLAYER_PX: i32 = 16; // frame size in art pixels (shown at 2x)
@@ -15,7 +15,7 @@ pub const ENEMY_FRAMES: i32 = 4; // 0,1 = walk, 2 = hit flash, 3 = wind-up
 pub const PICKUP_PX: i32 = 12;
 pub const FLOOR_VARIANTS: usize = 4;
 
-pub const EF_WALK0: i32 = 0;
+// Enemy frames (the clips in data/arena/arena.clips name the same numbers): 0 and 1 walk, 2 flash, 3 wind-up.
 pub const EF_WALK1: i32 = 1;
 pub const EF_FLASH: i32 = 2;
 pub const EF_WINDUP: i32 = 3;
@@ -139,12 +139,6 @@ pub fn make_player_sheet() -> Image {
         paste(&mut im, &fr, f);
     }
     im
-}
-
-/// The sheet frame for an aim angle in radians (0 = +X, clockwise on screen).
-pub fn player_frame_for(angle: f32) -> i32 {
-    let f = (angle / (TAU / PLAYER_FRAMES as f32)).round() as i32;
-    f.rem_euclid(PLAYER_FRAMES)
 }
 
 // ───────────────────────────── enemies ─────────────────────────────
@@ -471,16 +465,25 @@ mod tests {
         assert_ne!(make_enemy_sheet(0).hash(), make_enemy_sheet(1).hash());
     }
 
+    /// The pictures live as PNG files in `data/arena/art`; this file draws them once. They must agree.
+    /// To change the art, change a generator, run this test with `PRISM_WRITE_ART=1` and commit the new files.
     #[test]
-    fn player_frames_wrap_around() {
-        assert_eq!(player_frame_for(0.0), 0);
-        assert_eq!(player_frame_for(PI), PLAYER_FRAMES / 2);
-        assert_eq!(player_frame_for(-PI * 0.5), PLAYER_FRAMES * 3 / 4);
-        assert_eq!(player_frame_for(TAU), 0);
-        assert_eq!(player_frame_for(-0.01), 0);
-        for k in -40..40 {
-            let f = player_frame_for(k as f32 * 0.37);
-            assert!((0..PLAYER_FRAMES).contains(&f));
+    fn the_png_files_are_the_art_the_generators_make() {
+        let mut made: Vec<(String, Image)> =
+            vec![("player".into(), make_player_sheet()), ("wall".into(), make_wall_tile())];
+        made.extend((0..FLOOR_VARIANTS).map(|v| (format!("floor{v}"), make_floor_tile(v))));
+        made.extend((0..ENEMIES.len()).map(|t| (format!("enemy{t}"), make_enemy_sheet(t))));
+        made.extend((0..PICKUPS.len()).map(|k| (format!("pickup{k}"), make_pickup(PICKUP_KINDS[k]))));
+        made.push(("bullet_player".into(), make_bullet(true)));
+        made.push(("bullet_enemy".into(), make_bullet(false)));
+        made.push(("marker".into(), make_spawn_marker()));
+        for (name, img) in made {
+            let file = format!("{}/data/arena/art/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            if std::env::var_os("PRISM_WRITE_ART").is_some() {
+                std::fs::write(&file, img.encode_png().unwrap()).unwrap();
+            }
+            let on_disk = Image::decode_png(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!((on_disk.width, on_disk.height, on_disk.hash()), (img.width, img.height, img.hash()), "{name}");
         }
     }
 

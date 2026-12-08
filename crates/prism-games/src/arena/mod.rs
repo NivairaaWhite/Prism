@@ -5,6 +5,7 @@
 //! Windowed:     prism_arena
 //! Headless:     prism_arena --headless --autopilot --frames 3600 --shot 1800 out.png
 //! Custom arena: prism_arena --map my_arena.txt        ('#' wall, '.' floor, 'P' start, 'S' spawn)
+//! Own files:    prism_arena --data crates/prism-games/data/arena      (edit the pictures while it runs)
 //! Self-check:   prism_arena --headless --autopilot --verify-determinism
 //! ```
 //!
@@ -12,10 +13,14 @@
 //! (brief invulnerability) | P = pause | Enter/click = start & retry | T = title (game over
 //! screen) | F1/F2 = debug | Esc = quit
 //!
-//! Structure: `data.rs` (enemy/pickup tables, tuning, wave planner, map validation: plain data),
-//! `art.rs` (procedural sprites), this file (scenes: Title -> Play -> GameOver -> Play ...).
+//! Structure: `data.rs` (enemy/pickup tables, tuning, wave planner, map validation: plain data), this file (scenes:
+//! Title -> Play -> GameOver -> Play ...), and the files in `crates/prism-games/data/arena/`: the pictures (`art/*.png`),
+//! sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`) and the default map (`default.map`). They are inside
+//! the program; `--data DIR` (or `FILE.pak`) reads them from outside instead, and edits to a folder show while it runs.
+//! `art.rs` draws the pictures once (tests only): a test checks the PNG files are what it draws.
 
-mod art;
+#[cfg(test)]
+mod art; // draws the PNG files in data/arena/art once; a test checks the files are what it draws
 mod data;
 
 use std::cell::RefCell;
@@ -23,13 +28,28 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+use prism::diag::ParseError;
 use prism::harness::{CommonOptions, Game, GameCli};
 use prism::prelude::*;
 
+use crate::source;
 use data::{
     ArenaMap, Behavior, ENEMIES, ENEMY_TYPES, EnemyDef, FlowField, PICKUP_KINDS, PICKUPS, PickupKind, TILE, Tuning,
-    default_map_rows, layer, load_map, parse_map, parse_map_in, plan_wave_into,
+    layer, load_map, parse_map, parse_map_in, plan_wave_into, player_frame_for,
 };
+
+/// The game's files, inside the program. `--data DIR` (or a `.pak`) reads them from outside instead.
+const FILES: &[(&str, &[u8])] = source::embed!(
+    "arena":
+    "arena.clips", "arena.inputmap", "default.map",
+    "art/player.png", "art/wall.png", "art/floor0.png", "art/floor1.png", "art/floor2.png", "art/floor3.png",
+    "art/enemy0.png", "art/enemy1.png", "art/enemy2.png", "art/enemy3.png", "art/enemy4.png",
+    "art/pickup0.png", "art/pickup1.png", "art/pickup2.png", "art/pickup3.png",
+    "art/bullet_player.png", "art/bullet_enemy.png", "art/marker.png",
+);
+
+/// How many `art/floorN.png` pictures the floor is paved with.
+const FLOOR_VARIANTS: usize = 4;
 
 // ───────────────────────────── components ─────────────────────────────
 
@@ -73,7 +93,7 @@ struct SpawnWarning {
 
 #[derive(Clone, Copy, Default)]
 struct Art {
-    floor: [TextureId; art::FLOOR_VARIANTS],
+    floor: [TextureId; FLOOR_VARIANTS],
     wall: TextureId,
     player: TextureId,
     enemy: [TextureId; ENEMY_TYPES],
@@ -84,22 +104,24 @@ struct Art {
 }
 
 impl Art {
-    /// Textures are cached by the engine, so this is cheap to call from every scene's `on_enter`.
-    fn load(&mut self, e: &mut Engine) {
+    /// Reads every picture of `art/` and registers it as a texture (once per run).
+    fn load(&mut self, e: &mut Engine, c: &mut Content) -> Result<(), ParseError> {
+        let mut texture = |name: &str| c.load_texture(e, name, &format!("art/{name}.png"));
         for (i, slot) in self.floor.iter_mut().enumerate() {
-            *slot = e.cached_texture(&format!("arena/floor{i}"), || art::make_floor_tile(i));
+            *slot = texture(&format!("floor{i}"))?;
         }
-        self.wall = e.cached_texture("arena/wall", art::make_wall_tile);
-        self.player = e.cached_texture("arena/player", art::make_player_sheet);
+        self.wall = texture("wall")?;
+        self.player = texture("player")?;
         for (t, slot) in self.enemy.iter_mut().enumerate() {
-            *slot = e.cached_texture(&format!("arena/enemy{t}"), || art::make_enemy_sheet(t));
+            *slot = texture(&format!("enemy{t}"))?;
         }
-        self.bullet_player = e.cached_texture("arena/bullet_p", || art::make_bullet(true));
-        self.bullet_enemy = e.cached_texture("arena/bullet_e", || art::make_bullet(false));
+        self.bullet_player = texture("bullet_player")?;
+        self.bullet_enemy = texture("bullet_enemy")?;
         for (k, slot) in self.pickup.iter_mut().enumerate() {
-            *slot = e.cached_texture(&format!("arena/pickup{k}"), || art::make_pickup(PICKUP_KINDS[k]));
+            *slot = texture(&format!("pickup{k}"))?;
         }
-        self.marker = e.cached_texture("arena/marker", art::make_spawn_marker);
+        self.marker = texture("marker")?;
+        Ok(())
     }
 }
 
@@ -111,9 +133,17 @@ struct Session {
     seed: u64,
     autopilot: bool,
     art: Art,
-    /// Animation clips shared by every spawned enemy / pickup (cloning a set does not allocate).
-    enemy_clips: Clips,
-    pickup_clips: Clips,
+    /// The game's data files: pictures, sheets and clips, keys.
+    content: Content,
+    /// Sheet layouts and clips from `arena.clips`; every spawned enemy / pickup starts from a copy (cheap: the clips
+    /// are shared).
+    player_sheet: Animator,
+    enemy_anim: Animator,
+    pickup_anim: Animator,
+    /// The files are read when the first scene starts.
+    ready: bool,
+    /// A data file had a mistake (printed); the run stops.
+    failed: bool,
 
     /// Runs started so far.
     runs: i32,
@@ -124,6 +154,53 @@ struct Session {
     last_wave: i32,
     last_kills: i32,
     total_kills: i32,
+}
+
+impl Session {
+    /// Called as every scene starts: the first call reads the data files. A mistake in one is printed with its place
+    /// and ends the run (exit status 2).
+    fn prepare(&mut self, e: &mut Engine) {
+        if self.ready {
+            return;
+        }
+        self.ready = true;
+        if let Err(err) = self.load(e) {
+            eprintln!("{err}");
+            self.failed = true;
+            e.quit();
+        }
+    }
+
+    fn load(&mut self, e: &mut Engine) -> Result<(), ParseError> {
+        self.content.load_file("arena.clips")?;
+        self.content.load_file("arena.inputmap")?;
+        self.content.bind_inputs(&mut e.input, "arena")?;
+        self.art.load(e, &mut self.content)?;
+        self.read_sheets()
+    }
+
+    fn read_sheets(&mut self) -> Result<(), ParseError> {
+        let sheet = |name: &str| {
+            self.content.animator(name).map(|d| d.to_animator()).ok_or_else(|| {
+                ParseError::whole(
+                    "arena.clips",
+                    format!("has no animator '{name}'"),
+                    "the arena needs player, enemy and pickup",
+                )
+            })
+        };
+        (self.player_sheet, self.enemy_anim, self.pickup_anim) = (sheet("player")?, sheet("enemy")?, sheet("pickup")?);
+        Ok(())
+    }
+
+    /// Once per frame: picks up edits to the files (when running from a folder). Pictures change on the spot.
+    fn poll(&mut self, e: &mut Engine) {
+        if self.content.poll(e).reloaded.iter().any(|f| f == "arena.clips")
+            && let Err(err) = self.read_sheets()
+        {
+            eprintln!("{err}");
+        }
+    }
 }
 
 type SessionPtr = Rc<RefCell<Session>>;
@@ -206,13 +283,13 @@ fn build_arena(e: &mut Engine, s: &Session, solid: bool) -> Rect {
     let m = &s.map;
 
     let mut ground = Tilemap::new(m.cols, m.nrows, TILE, Vec2::ZERO);
-    let mut ids = [0u16; art::FLOOR_VARIANTS];
+    let mut ids = [0u16; FLOOR_VARIANTS];
     for (i, id) in ids.iter_mut().enumerate() {
         *id = ground.define(TileDef { texture: s.art.floor[i], ..TileDef::default() });
     }
     for y in 0..m.nrows {
         for x in 0..m.cols {
-            ground.set(x, y, ids[(x * 7 + y * 13 + (x * y) % 5) as usize % art::FLOOR_VARIANTS]);
+            ground.set(x, y, ids[(x * 7 + y * 13 + (x * y) % 5) as usize % FLOOR_VARIANTS]);
         }
     }
     ground.z_index = -20;
@@ -239,16 +316,6 @@ fn build_arena(e: &mut Engine, s: &Session, solid: bool) -> Rect {
     bounds
 }
 
-fn bind_keys(e: &mut Engine) {
-    let input = &mut e.input;
-    input.bind("left", &[Key::A, Key::Left]);
-    input.bind("right", &[Key::D, Key::Right]);
-    input.bind("up", &[Key::W, Key::Up]);
-    input.bind("down", &[Key::S, Key::Down]);
-    input.bind("dash", &[Key::Space, Key::LShift]);
-    input.bind("confirm", &[Key::Enter, Key::Space]);
-}
-
 // ───────────────────────────── title ─────────────────────────────
 
 struct TitleScene {
@@ -266,13 +333,13 @@ impl TitleScene {
 
 impl Scene for TitleScene {
     fn on_enter(&mut self, e: &mut Engine) {
-        bind_keys(e);
         let mut s = self.s.borrow_mut();
-        s.art.load(e);
+        s.prepare(e);
         build_arena(e, &s, false);
     }
 
     fn on_update(&mut self, e: &mut Engine, dt: f32) {
+        self.s.borrow_mut().poll(e);
         self.t += dt;
         // Slow pan across the arena as a living backdrop.
         let c = e.camera.bounds.center();
@@ -506,10 +573,11 @@ impl PlayScene {
         if d.length_sq() > 4.0 {
             self.aim = d.normalized();
         }
-        let frame = art::player_frame_for(fm::atan2(self.aim.y, self.aim.x));
+        let sheet = self.s.borrow().player_sheet.clone();
+        let frame = player_frame_for(fm::atan2(self.aim.y, self.aim.x), sheet.columns);
         let blink = self.invuln > 0.0 && self.dash_time <= 0.0 && self.invuln % 0.12 < 0.06;
         if let Some(spr) = e.world.get_mut::<Sprite>(player) {
-            spr.src = IRect { x: frame * art::PLAYER_PX, y: 0, w: art::PLAYER_PX, h: art::PLAYER_PX };
+            spr.src = IRect { x: frame * sheet.frame_w, y: 0, w: sheet.frame_w, h: sheet.frame_h };
             spr.color = if blink { Color::new(1.0, 1.0, 1.0, 0.35) } else { Color::new(1.0, 1.0, 1.0, 1.0) };
         }
         // Look-ahead toward the cursor, measured on screen so it does not feed back into the camera.
@@ -724,9 +792,9 @@ impl PlayScene {
     }
 
     fn spawn_enemy(&mut self, e: &mut Engine, kind: usize, pos: Vec2) -> Entity {
-        let (art, difficulty, clips) = {
+        let (art, difficulty, mut an) = {
             let s = self.s.borrow();
-            (s.art, s.difficulty, s.enemy_clips.clone())
+            (s.art, s.difficulty, s.enemy_anim.clone())
         };
         let d = &ENEMIES[kind];
         let en = e.world.create();
@@ -744,18 +812,9 @@ impl PlayScene {
             en,
             RigidBody { friction: 0.0, gravity_scale: 0.0, restitution: 0.1, ..RigidBody::dynamic(d.mass) },
         );
-        let size = vec2((art::ENEMY_PX * 2) as f32, (art::ENEMY_PX * 2) as f32);
-        e.world.insert(
-            en,
-            Sprite::textured(art.enemy[kind], IRect { x: 0, y: 0, w: art::ENEMY_PX, h: art::ENEMY_PX }, size, 10),
-        );
-        let mut an = Animator {
-            columns: art::ENEMY_FRAMES,
-            frame_w: art::ENEMY_PX,
-            frame_h: art::ENEMY_PX,
-            clips,
-            ..Animator::default()
-        };
+        let (fw, fh) = (an.frame_w, an.frame_h);
+        let size = vec2((fw * 2) as f32, (fh * 2) as f32);
+        e.world.insert(en, Sprite::textured(art.enemy[kind], IRect { x: 0, y: 0, w: fw, h: fh }, size, 10));
         an.time = self.rng.range(0.0, 1.0); // keep a crowd from animating in lock-step
         e.world.insert(en, an);
         // The random draws below must stay in this order: it is part of the deterministic replay.
@@ -1031,13 +1090,9 @@ impl PlayScene {
             p,
             Collider { is_trigger: true, layer: layer::PICKUP, mask: layer::PLAYER, ..Collider::circle(13.0) },
         );
-        e.world.insert(
-            p,
-            Sprite::textured(tex, IRect { x: 0, y: 0, w: art::PICKUP_PX, h: art::PICKUP_PX }, vec2(28.0, 28.0), 5),
-        );
-        let clips = self.s.borrow().pickup_clips.clone();
-        let an =
-            Animator { columns: 2, frame_w: art::PICKUP_PX, frame_h: art::PICKUP_PX, clips, ..Animator::default() };
+        let an = self.s.borrow().pickup_anim.clone();
+        e.world
+            .insert(p, Sprite::textured(tex, IRect { x: 0, y: 0, w: an.frame_w, h: an.frame_h }, vec2(28.0, 28.0), 5));
         e.world.insert(p, an);
         e.world.insert(p, Pickup { kind });
         e.world.insert(p, Lifetime::new(self.tune.pickup_life));
@@ -1297,10 +1352,9 @@ impl Scene for PlayScene {
     }
 
     fn on_enter(&mut self, e: &mut Engine) {
-        bind_keys(e);
         let (map_player, seed, runs) = {
             let mut s = self.s.borrow_mut();
-            s.art.load(e);
+            s.prepare(e);
             s.runs += 1;
             (s.map.player, s.seed, s.runs)
         };
@@ -1309,7 +1363,10 @@ impl Scene for PlayScene {
         e.physics.config.gravity = Vec2::ZERO; // (also the engine default for this game; explicit for clarity)
 
         build_arena(e, &self.s.borrow(), true);
-        let player_tex = self.s.borrow().art.player;
+        let (player_tex, sheet) = {
+            let s = self.s.borrow();
+            (s.art.player, s.player_sheet.clone())
+        };
         let t = self.tune;
 
         let p = e.world.create();
@@ -1330,7 +1387,7 @@ impl Scene for PlayScene {
             p,
             Sprite::textured(
                 player_tex,
-                IRect { x: 0, y: 0, w: art::PLAYER_PX, h: art::PLAYER_PX },
+                IRect { x: 0, y: 0, w: sheet.frame_w, h: sheet.frame_h },
                 vec2(32.0, 32.0),
                 20,
             ),
@@ -1437,6 +1494,7 @@ impl Scene for PlayScene {
 
     // ---- per-frame: input edges, aim, feedback (runs even while paused) ----
     fn on_update(&mut self, e: &mut Engine, dt: f32) {
+        self.s.borrow_mut().poll(e);
         let autopilot = self.s.borrow().autopilot;
         if autopilot && !e.paused {
             self.drive_bot(e); // a bot, like a player, does nothing while the game is paused
@@ -1632,13 +1690,13 @@ impl GameOverScene {
 
 impl Scene for GameOverScene {
     fn on_enter(&mut self, e: &mut Engine) {
-        bind_keys(e);
         let mut s = self.s.borrow_mut();
-        s.art.load(e);
+        s.prepare(e);
         build_arena(e, &s, false);
     }
 
     fn on_update(&mut self, e: &mut Engine, dt: f32) {
+        self.s.borrow_mut().poll(e);
         self.t += dt;
         e.camera.position = e.camera.bounds.center();
         let autopilot = self.s.borrow().autopilot;
@@ -1693,7 +1751,9 @@ impl Scene for GameOverScene {
 pub struct Arena;
 
 pub struct ArenaOptions {
-    map_rows: Vec<String>,
+    /// From `--map`; the arena's own `default.map` when there is none.
+    map_rows: Option<Vec<String>>,
+    data: Option<String>,
     difficulty: i64,
     skip_title: bool,
     expect_wave: i64,
@@ -1705,7 +1765,8 @@ pub struct ArenaOptions {
 impl Default for ArenaOptions {
     fn default() -> Self {
         ArenaOptions {
-            map_rows: default_map_rows(),
+            map_rows: None,
+            data: None,
             difficulty: 100,
             skip_title: false,
             expect_wave: -1,
@@ -1734,9 +1795,17 @@ impl Game for Arena {
             let rows = load_map(&a[0]).map_err(|e| e.to_string())?;
             // validate now, so a bad map is a usage error rather than a mid-run failure
             parse_map_in(&a[0], &rows).map_err(|e| e.to_string())?;
-            o.map_rows = rows;
+            o.map_rows = Some(rows);
             Ok(())
         });
+        cli.text(
+            "--data",
+            "DIR|FILE.pak",
+            "read the game's files from a folder (edits show while it runs) or a .pak",
+            |o, d| {
+                o.data = Some(d);
+            },
+        );
         cli.integer("--difficulty", "PCT", "enemy count/health scaling in percent (default 100)", 25..=400, |o, v| {
             o.difficulty = v
         });
@@ -1760,7 +1829,16 @@ impl Game for Arena {
     }
 
     fn make_scene(common: &CommonOptions, o: &ArenaOptions) -> Result<Box<dyn Scene>, String> {
-        let map = parse_map(&o.map_rows).map_err(|err| format!("invalid map: {err}"))?; // only reachable via the built-in map
+        let mut content = Content::new();
+        content.set_source(source::open(o.data.as_deref(), FILES).map_err(|e| e.to_string())?);
+        let map = match &o.map_rows {
+            Some(rows) => parse_map(rows).map_err(|err| format!("invalid map: {err}"))?,
+            None => {
+                let text = content.read_text("default.map").map_err(|e| e.to_string())?;
+                let rows: Vec<&str> = text.lines().collect();
+                parse_map_in("default.map", &rows).map_err(|e| e.to_string())?
+            }
+        };
         let session = Rc::new(RefCell::new(Session {
             map,
             tuning: Tuning::default(),
@@ -1768,14 +1846,12 @@ impl Game for Arena {
             seed: common.seed,
             autopilot: common.autopilot,
             art: Art::default(),
-            enemy_clips: [
-                AnimClip::new("move", art::EF_WALK0, art::EF_WALK1, 5.0, true),
-                AnimClip::new("flash", art::EF_FLASH, art::EF_FLASH, 1.0, false),
-                AnimClip::new("windup", art::EF_WINDUP, art::EF_WINDUP, 1.0, false),
-            ]
-            .into_iter()
-            .collect(),
-            pickup_clips: [AnimClip::new("pulse", 0, 1, 3.0, true)].into_iter().collect(),
+            content,
+            player_sheet: Animator::default(),
+            enemy_anim: Animator::default(),
+            pickup_anim: Animator::default(),
+            ready: false,
+            failed: false,
             runs: 0,
             peak_score: 0,
             peak_wave: 0,
@@ -1796,6 +1872,9 @@ impl Game for Arena {
     }
 
     fn check(_: &Engine, o: &ArenaOptions) -> i32 {
+        if o.session.borrow().as_ref().is_some_and(|s| s.borrow().failed) {
+            return 2; // a mistake in the data files, already printed
+        }
         let (wave, score) = o.session.borrow().as_ref().map_or((0, 0), |s| {
             let s = s.borrow();
             (s.peak_wave, s.peak_score)

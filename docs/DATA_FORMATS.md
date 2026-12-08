@@ -158,6 +158,10 @@ The platformer is made entirely this way: `prism_demo --data crates/prism-games/
 (looks and parts), `platformer.clips` (animation), `platformer.inputmap` (keys) or `level.txt` (the map: saving it builds the
 level again) while it runs. The same run read from the folder, from a `.pak` or from inside the program ends in the same
 state hash.
+The arena reads its pictures, sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`) and default map
+(`default.map`) the same way (`prism_arena --data crates/prism-games/data/arena`); what spawns during play (enemies,
+bullets, pickups) is still built by the game's code, because spawning from a prefab allocates and the arena must not
+allocate in a steady frame.
 
 ## Shipping the files: `include_bytes!` and `.pak`
 

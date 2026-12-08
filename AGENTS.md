@@ -241,7 +241,7 @@ Break these and the golden tests fail, or worse, pass on your machine only.
 | `crates/prism/src/{textfmt,content,assets,pak}.rs` | the text-format reader, the scene/prefab library (`Content`), file sources and change polling, the `.pak` format (tool: `prism_pack`) |
 | `crates/prism/src/ui.rs` | the minimal UI toolkit: label, button, panel, row, column (`Engine::ui`) |
 | `crates/prism/src/{script,dump,diag,json}.rs` | `--input` parser, world dumps, located errors, JSON writer |
-| `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first); `demo` (the platformer) and `hello` take their recipes, level, pictures and keys from `crates/prism-games/data/`, folder per game (`--data DIR` or `--data FILE.pak` to read them from outside the program; `source.rs` is the three-way switch and the `embed!` macro) |
+| `crates/prism-games/src/{hello.rs,demo,arena}` | the three example games (smallest first); `demo` (the platformer), `arena` and `hello` take their recipes, levels, pictures, clips and keys from `crates/prism-games/data/`, folder per game (`--data DIR` or `--data FILE.pak` to read them from outside the program; `source.rs` is the three-way switch and the `embed!` macro) |
 | `crates/prism-games/tests/golden/runs.txt` | golden hashes, one headless run per line (demo and arena only) |
 | `crates/prism-games/tests/{golden,agent_tools,alloc_free}.rs` | the golden runner; end-to-end tests of the command-line tools; the zero-allocation check |
 | `templates/game/`, `docs/FIRST_GAME.md` | a standalone game project to copy (its own Cargo workspace: build it with `--manifest-path templates/game/Cargo.toml`; CI job `template`), and the 15-minute walkthrough that uses it |

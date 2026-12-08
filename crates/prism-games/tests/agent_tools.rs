@@ -35,6 +35,12 @@ fn state_hash(out: &Output) -> String {
     stdout[at..at + 16].to_owned()
 }
 
+fn frame_hash(out: &Output) -> String {
+    let stdout = text(&out.stdout);
+    let at = stdout.find("frame hash ").unwrap_or_else(|| panic!("no result line:\n{stdout}")) + "frame hash ".len();
+    stdout[at..at + 16].to_owned()
+}
+
 const BASE: [&str; 5] = ["--headless", "--size", "160x90", "--frames", "300"];
 
 #[test]
@@ -493,4 +499,46 @@ fn a_mistake_in_a_platformer_data_file_is_reported_with_its_place_and_stops_the_
     let err = text(&out.stderr);
     assert!(err.contains("platformer.prefab:") && err.contains("unknown setting 'colour'"), "{err}");
     assert!(err.contains("fix:"), "{err}");
+}
+
+fn arena_data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("data/arena")
+}
+
+/// A copy of the arena's data folder to break.
+fn copy_arena_data(name: &str) -> PathBuf {
+    let copy = scratch(name);
+    std::fs::create_dir_all(copy.join("art")).unwrap();
+    for (from, to) in [(arena_data(), copy.clone()), (arena_data().join("art"), copy.join("art"))] {
+        for entry in std::fs::read_dir(from).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                std::fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    copy
+}
+
+#[test]
+fn the_arena_runs_the_same_from_its_data_folder_as_from_the_program() {
+    let args = ["--headless", "--autopilot", "--size", "320x180", "--frames", "900", "--seed", "3"];
+    let inside = arena(&args);
+    let dir = arena_data();
+    let loose = arena(&[&args[..], &["--data", s(&dir)][..]].concat());
+    assert!(inside.status.success() && loose.status.success(), "{}", text(&loose.stderr));
+    assert_eq!(state_hash(&inside), state_hash(&loose));
+    assert_eq!(frame_hash(&inside), frame_hash(&loose));
+}
+
+#[test]
+fn a_mistake_in_an_arena_data_file_is_reported_with_its_place_and_stops_the_run() {
+    let copy = copy_arena_data("arena_data");
+    let clips = copy.join("arena.clips");
+    let broken = std::fs::read_to_string(&clips).unwrap().replacen("fps=5", "fpz=5", 1);
+    std::fs::write(&clips, broken).unwrap();
+    let out = arena(&["--headless", "--size", "160x90", "--frames", "5", "--data", s(&copy)]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    let err = text(&out.stderr);
+    assert!(err.contains("arena.clips:") && err.contains("fpz") && err.contains("fix:"), "{err}");
 }
