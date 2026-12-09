@@ -77,8 +77,8 @@ says otherwise. Anything marked UNVERIFIED was written without a machine to run 
 - **Unverified.** Nothing has run on Windows, macOS, ARM or a real GPU. You reported the GitHub check as successful, but I
   cannot see per-job results; the `template` CI job and the MSRV line I added in M5.4 are therefore unconfirmed. The 15-minute
   gate (FIRST_GAME.md) needs a person with a clock.
-- **Engine additions beyond the roadmap text** (small, reported in their commits): `Content::read_text`, `Content::bind_inputs`
-  taking `&mut self`, `Engine::ui`, `hash::FNV_START`/`fnv1a`.
+- **One engine addition made while converting the games:** `Content::read_text` (6 lines; the platformer reads its `level.txt` with it).
+  The arena needed none.
 
 ## What is left, in order
 1. M5: your decision on M5.6 (Tiled), R1, and the 15-minute test of FIRST_GAME.md by a person; Windows size re-measurement.
