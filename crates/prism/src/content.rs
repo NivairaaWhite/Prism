@@ -1081,7 +1081,9 @@ entity e
     /// Every ```prism block of docs/DATA_FORMATS.md is a real file: loading them in order must work.
     #[test]
     fn documented_formats_load() {
-        let page = include_str!("../../../docs/DATA_FORMATS.md");
+        // A Windows checkout may have turned the page's line ends into CRLF (`.gitattributes` asks for LF, but a copy
+        // of the page may not have come through git): the fences below are matched on LF.
+        let page = include_str!("../../../docs/DATA_FORMATS.md").replace("\r\n", "\n");
         let mut c = Content::new();
         c.layers = vec![("wall".to_owned(), 1), ("enemy".to_owned(), 2)];
         let mut loaded = 0;
@@ -1443,6 +1445,35 @@ spawn hero name=b at=30,40 Sprite.color=#0000FF
         files.put("hero.prefab", HERO.replace("size=10,10", "size=4,4"));
         assert!(c.poll(&mut e).reloaded.is_empty(), "the next one, a moment later, does not");
         assert_eq!(c.reload_now(&mut e).reloaded, ["hero.prefab"], "but reload_now always does");
+    }
+
+    /// What failed on Windows: the file-system clock ticks about every 15 ms, so an edit made right after the file was
+    /// loaded can carry the same modified time, and `#FF0000` to `#123456` has the same size. Time and size alone
+    /// cannot see that edit; the contents can.
+    #[test]
+    fn an_edit_with_the_same_size_in_the_same_clock_tick_is_still_applied() {
+        let dir = std::env::temp_dir().join(format!("prism-racy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hero.prefab");
+        std::fs::write(&path, HERO).unwrap();
+        std::fs::write(dir.join("level.scene"), LEVEL).unwrap();
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(DirSource::new(&dir));
+        ["hero.prefab", "level.scene"].iter().for_each(|f| c.load_file(f).unwrap());
+        let a = c.spawn_scene(&mut e.world, "level").unwrap()[0];
+        assert!(c.reload_now(&mut e).reloaded.is_empty());
+
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let edited = HERO.replace("#FF0000", "#123456");
+        assert_eq!(edited.len(), HERO.len());
+        std::fs::write(&path, edited).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+
+        assert_eq!(c.reload_now(&mut e).reloaded, ["hero.prefab"]);
+        assert_eq!(e.world.get::<Sprite>(a).unwrap().color, Color::from_hex(0x123456));
+        assert!(c.reload_now(&mut e).reloaded.is_empty(), "applied once");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The M5 gate in miniature: a real file on a real disk, edited, shows up in under a second.

@@ -37,8 +37,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # --no-fail-fast: without it the first failing test binary stops the run, and every binary after it (here, on one
+      # OS) goes unrun, so a failure is reported one layer at a time.
       - name: Test (unit, reference and golden-hash tests)
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - name: Test the headless-only engine
         run: cargo test -p prism --no-default-features
       - name: Save determinism trace

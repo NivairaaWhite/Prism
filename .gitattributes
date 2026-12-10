@@ -1,0 +1,17 @@
+# The repository stores LF, and every checkout gets LF too, on Windows as well. Without this, a Windows checkout
+# turns text files into CRLF (git's autocrlf default there), and anything that reads a repository file and matches
+# on "\n" (a documentation fence, a data table, a shell script) behaves differently from Linux and macOS.
+* text=auto eol=lf
+
+# Never touched: these are bytes, not text. (`text=auto` would detect most of them; this makes it certain.)
+*.png binary
+*.pak binary
+*.ico binary
+*.gif binary
+*.jpg binary
+*.wav binary
+*.ogg binary
+
+# PowerShell reads LF fine, but a .bat or .cmd file needs CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
