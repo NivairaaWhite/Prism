@@ -1055,4 +1055,33 @@ mod tests {
         f.build(&m, -3, 2);
         assert_eq!(f.target_x(), -1);
     }
+
+    /// The pictures are files an artist can repaint, so no test pins their pixels. What must hold is their geometry:
+    /// `arena.clips` cuts the sheets into frames of a fixed size, and the game draws one picture per enemy kind.
+    #[test]
+    fn the_arena_art_files_have_the_sheet_geometry_the_clips_expect() {
+        let size = |name: &str| {
+            let file = format!("{}/data/arena/art/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            let img = prism::image::Image::decode_png(&std::fs::read(&file).unwrap_or_else(|e| panic!("{file}: {e}")))
+                .unwrap();
+            (img.width, img.height)
+        };
+        assert_eq!(size("player"), (16 * 16, 16), "16 aiming directions of 16x16");
+        for t in 0..builtin_rules().enemies.len() {
+            assert_eq!(size(&format!("enemy{t}")), (4 * 24, 24), "enemy{t}: walk, walk, hit flash, wind-up");
+            let name = format!("art/enemy{t}.png");
+            assert!(super::super::FILES.iter().any(|(n, _)| *n == name), "add {name} to FILES in arena/mod.rs");
+        }
+        for k in 0..PICKUP_KINDS.len() {
+            assert_eq!(size(&format!("pickup{k}")), (2 * 12, 12), "pickup{k}: two frames of 12x12");
+        }
+        for v in 0..4 {
+            assert_eq!(size(&format!("floor{v}")), (16, 16), "floor{v}");
+        }
+        for tile in ["wall", "marker"] {
+            assert_eq!(size(tile), (16, 16), "{tile}");
+        }
+        assert_eq!(size("bullet_player"), (8, 8));
+        assert_eq!(size("bullet_enemy"), (8, 8));
+    }
 }

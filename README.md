@@ -219,8 +219,10 @@ fn main() -> std::process::ExitCode { prism::harness::run_game::<MyGame>() }
 
 Arena specifics, all plain data in `prism_arena/data.rs`:
 
-- **New enemy:** add a row to `ENEMIES` (stats, behaviour `Chase`/`Kite`/`Charge`, wave cost, first wave, split
-  rules) and a case in `art.rs`. Waves, spawning and scoring pick it up; a unit test checks the table is consistent.
+- **New enemy:** add an `enemy NAME` block to `crates/prism-games/data/arena/arena.balance` (stats, behaviour
+  `chase`/`kite`/`charge`, wave cost, first wave, split rules) and a picture for it, `art/enemyN.png`, 96x24 (four frames
+  of 24x24); list the picture in `FILES` (`arena/mod.rs`) so it is built into the program too (`--data DIR` needs only
+  the file). Waves, spawning and scoring pick it up; a unit test checks the table and the pictures are consistent.
 - **New arena:** write an ASCII file (`#` wall, `.` floor, `P` player start, `S` enemy spawn) and run
   `prism_arena --map my_arena.txt`. It is validated on load with the exact row and column of any mistake: ragged
   rows, unknown tiles, open borders, missing/duplicate `P`, and spawns that cannot be reached from the start. See

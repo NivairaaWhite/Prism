@@ -17,10 +17,7 @@
 //! Title -> Play -> GameOver -> Play ...), and the files in `crates/prism-games/data/arena/`: the pictures (`art/*.png`),
 //! sheet layouts and clips (`arena.clips`), keys (`arena.inputmap`), the numbers (`arena.balance`) and the default map (`default.map`). They are inside
 //! the program; `--data DIR` (or `FILE.pak`) reads them from outside instead, and edits to a folder show while it runs.
-//! `art.rs` draws the pictures once (tests only): a test checks the PNG files are what it draws.
 
-#[cfg(test)]
-mod art; // draws the PNG files in data/arena/art once; a test checks the files are what it draws
 mod data;
 
 use std::cell::RefCell;

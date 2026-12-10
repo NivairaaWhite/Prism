@@ -14,9 +14,6 @@
 //! left click = spawn crate | right click = spawn ball | P = pause | R = reset |
 //! F1/F2 = debug overlays | Esc = quit
 
-#[cfg(test)]
-mod art;
-
 use std::fmt::Write as _;
 
 use prism::assets::AssetSource;
@@ -609,40 +606,20 @@ mod tests {
         }
     }
 
+    /// The pictures are files an artist can repaint, so no test pins their pixels. What must hold is their geometry:
+    /// `platformer.clips` cuts the sheets into frames of a fixed size, so a sheet of another size would animate garbage.
     #[test]
-    fn the_platformer_art_has_the_sheet_geometry_the_animator_expects() {
-        let player = art::player_sheet();
-        assert_eq!((player.width, player.height), (14 * 8, 22), "8 frames of 14x22");
-        let coin = art::coin_sheet();
-        assert_eq!((coin.width, coin.height), (12 * 6, 12), "6 frames of 12x12");
-        for t in [art::stone_tile(), art::dirt_tile(), art::grass_tile(), art::plank_tile()] {
-            assert_eq!((t.width, t.height), (16, 16));
-        }
-        assert_eq!(art::crate_texture().width, 16);
-        assert_eq!(art::ball_texture().width, 24);
-    }
-
-    /// `art.rs` makes the pictures once; the game loads the PNG files in `data/platformer/art`. They must agree.
-    /// (To change the art, change `art.rs`, run this with `PRISM_WRITE_ART=1`, and commit the new files.)
-    #[test]
-    fn the_png_files_are_the_art_the_generators_make() {
-        let made: [(&str, Image); 8] = [
-            ("player", art::player_sheet()),
-            ("coin", art::coin_sheet()),
-            ("crate", art::crate_texture()),
-            ("ball", art::ball_texture()),
-            ("stone", art::stone_tile()),
-            ("dirt", art::dirt_tile()),
-            ("grass", art::grass_tile()),
-            ("plank", art::plank_tile()),
-        ];
-        for (name, img) in made {
+    fn the_platformer_art_files_have_the_sheet_geometry_the_clips_expect() {
+        let size = |name: &str| {
             let file = format!("{}/data/platformer/art/{name}.png", env!("CARGO_MANIFEST_DIR"));
-            if std::env::var_os("PRISM_WRITE_ART").is_some() {
-                std::fs::write(&file, img.encode_png().unwrap()).unwrap();
-            }
-            let on_disk = Image::decode_png(&std::fs::read(&file).unwrap()).unwrap();
-            assert_eq!((on_disk.width, on_disk.height, on_disk.hash()), (img.width, img.height, img.hash()), "{name}");
+            let img = Image::decode_png(&std::fs::read(&file).unwrap_or_else(|e| panic!("{file}: {e}"))).unwrap();
+            (img.width, img.height)
+        };
+        assert_eq!(size("player"), (14 * 8, 22), "8 frames of 14x22");
+        assert_eq!(size("coin"), (12 * 6, 12), "6 frames of 12x12");
+        for tile in ["stone", "dirt", "grass", "plank", "crate"] {
+            assert_eq!(size(tile), (16, 16), "{tile}");
         }
+        assert_eq!(size("ball"), (24, 24));
     }
 }
