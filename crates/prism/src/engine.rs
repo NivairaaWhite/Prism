@@ -41,7 +41,7 @@ use crate::dump::DumpRegistry;
 use crate::ecs::{Entity, World};
 use crate::hash::StateHasher;
 use crate::image::Image;
-use crate::input::{Input, Key};
+use crate::input::{Input, InputEvent, Key};
 use crate::json::JsonWriter;
 use crate::pacing::Pacer;
 use crate::particles::ParticleSystem;
@@ -205,6 +205,19 @@ pub struct ScriptedKey {
     pub down: bool,
 }
 
+/// A scripted input event of any kind (a key, a gamepad button or axis, ...), for headless runs and replays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptedInput {
+    pub frame: u64,
+    pub event: InputEvent,
+}
+
+impl From<ScriptedKey> for ScriptedInput {
+    fn from(k: ScriptedKey) -> ScriptedInput {
+        ScriptedInput { frame: k.frame, event: InputEvent::Key { key: k.key, down: k.down } }
+    }
+}
+
 struct DrawItem {
     z: i32,
     index: u32,
@@ -250,7 +263,7 @@ pub struct Engine {
     texture_cache: HashMap<String, TextureId>,
     draw_items: Vec<DrawItem>,
     sprite_batch: Vec<SpriteInstance>,
-    script: Vec<ScriptedKey>,
+    script: Vec<ScriptedInput>,
     script_pos: usize,
     screenshot_path: Option<String>,
 
@@ -559,7 +572,7 @@ impl Engine {
 
         self.input.begin_frame();
         while let Some(ev) = self.script.get(self.script_pos).copied().filter(|ev| ev.frame <= self.frame) {
-            self.input.set_key(ev.key, ev.down);
+            self.input.apply(ev.event);
             self.script_pos += 1;
         }
         if !self.renderer.poll_events(&mut self.input) {
@@ -784,8 +797,13 @@ impl Engine {
 
     // ---- debugging / testing ----
 
-    /// Scripted input for headless runs and replays; events fire at the start of their frame.
-    pub fn set_input_script(&mut self, mut script: Vec<ScriptedKey>) {
+    /// Scripted key events for headless runs and replays; events fire at the start of their frame.
+    pub fn set_input_script(&mut self, script: Vec<ScriptedKey>) {
+        self.set_input_events(script.into_iter().map(ScriptedInput::from).collect());
+    }
+
+    /// Scripted input of any kind (keys, gamepads, ...), same rules as [`set_input_script`](Engine::set_input_script).
+    pub fn set_input_events(&mut self, mut script: Vec<ScriptedInput>) {
         script.sort_by_key(|k| k.frame); // stable: same-frame events keep their order
         self.script = script;
         self.script_pos = 0;
@@ -999,6 +1017,53 @@ mod tests {
 
     fn engine() -> Engine {
         Engine::new(soft_cfg(320, 180)).expect("software engine")
+    }
+
+    #[test]
+    fn scripted_pad_events_arrive_on_their_frame_with_the_same_edges_as_keys() {
+        use crate::gamepad::{PadAxis, PadButton};
+        let mut e = engine();
+        e.set_scene(Box::new(CountScene::default()));
+        let at = |frame, event| ScriptedInput { frame, event };
+        e.set_input_events(vec![
+            at(3, InputEvent::PadAxis { pad: 0, axis: PadAxis::LeftX, value: 1.0 }),
+            at(2, InputEvent::PadButton { pad: 0, button: PadButton::South, down: true }),
+            at(5, InputEvent::PadButton { pad: 0, button: PadButton::South, down: false }),
+            at(4, InputEvent::Key { key: Key::D, down: true }),
+        ]);
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            e.step(0.0);
+            let i = &e.input;
+            seen.push((
+                i.pad_down(0, PadButton::South),
+                i.pad_pressed(0, PadButton::South),
+                i.pad_released(0, PadButton::South),
+                i.pad_axis(0, PadAxis::LeftX) > 0.9,
+                i.down(Key::D),
+            ));
+        }
+        let (t, f) = (true, false);
+        assert_eq!(
+            seen,
+            [
+                (f, f, f, f, f), // frame 0
+                (f, f, f, f, f),
+                (t, t, f, f, f), // frame 2: the button goes down, the edge lasts one frame
+                (t, f, f, t, f), // frame 3: the stick is pushed
+                (t, f, f, t, t), // frame 4: a key and a pad in one script
+                (f, f, t, t, t), // frame 5: released
+                (f, f, f, t, t),
+            ]
+        );
+        // set_input_script is the same thing for keys alone
+        let mut e = engine();
+        e.set_scene(Box::new(CountScene::default()));
+        e.set_input_script(vec![ScriptedKey { frame: 1, key: Key::A, down: true }]);
+        e.step(0.0);
+        assert!(!e.input.down(Key::A));
+        e.step(0.0);
+        assert!(e.input.down(Key::A));
     }
 
     fn beep(e: &mut Engine) -> crate::audio::SoundId {

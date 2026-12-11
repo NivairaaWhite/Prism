@@ -40,7 +40,7 @@ use std::process::ExitCode;
 use crate::audio::{AudioStats, WavSink};
 use crate::diag::{ParseError, did_you_mean};
 use crate::dump::DumpRegistry;
-use crate::engine::{Engine, EngineConfig, Scene, ScriptedKey};
+use crate::engine::{Engine, EngineConfig, Scene, ScriptedInput};
 use crate::input::Key;
 use crate::json::JsonWriter;
 use crate::renderer::Backend;
@@ -232,7 +232,7 @@ pub struct CommonOptions {
     /// Path of the `--input` script (parsed into `input_script` before the run); `None` = off.
     pub input_file: Option<String>,
     /// Events from the `--input` script.
-    pub input_script: Vec<ScriptedKey>,
+    pub input_script: Vec<ScriptedInput>,
     /// Path of the JSON world dump; `None` = off.
     pub dump_state: Option<String>,
     /// Path of the WAV file everything the game plays is written to (headless); `None` = off.
@@ -407,8 +407,9 @@ fn dump_frame(o: &CommonOptions, frames: i32) -> i32 {
 }
 
 /// The scripted input of a run: every `--press` as a tap, then the `--input` file's events.
-fn input_events(o: &CommonOptions) -> Vec<ScriptedKey> {
-    let mut events: Vec<ScriptedKey> = o.presses.iter().flat_map(|&(f, key)| script::tap(f as u64, key)).collect();
+fn input_events(o: &CommonOptions) -> Vec<ScriptedInput> {
+    let mut events: Vec<ScriptedInput> =
+        o.presses.iter().flat_map(|&(f, key)| script::tap(f as u64, key)).map(ScriptedInput::from).collect();
     events.extend_from_slice(&o.input_script);
     events
 }
@@ -420,7 +421,7 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
 
     let events = input_events(o);
     if !events.is_empty() {
-        engine.set_input_script(events);
+        engine.set_input_events(events);
     }
 
     let mut trace = None;

@@ -54,7 +54,7 @@ pub mod prelude {
     pub use crate::content::{Content, Load};
     pub use crate::dump::{Dump, DumpRegistry};
     pub use crate::ecs::{Entity, NULL_ENTITY, World};
-    pub use crate::engine::{Engine, EngineConfig, EngineError, Scene, ScriptedKey};
+    pub use crate::engine::{Engine, EngineConfig, EngineError, Scene, ScriptedInput, ScriptedKey};
     pub use crate::fmath as fm;
     pub use crate::gamepad::{MAX_PADS, PadAxis, PadButton, Stick};
     pub use crate::hash::StateHasher;
