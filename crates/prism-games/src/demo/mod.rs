@@ -29,6 +29,7 @@ const FILES: &[(&str, &[u8])] = source::embed!(
     "platformer.clips", "platformer.prefab", "platformer.inputmap", "backdrop.scene", "ferry.scene", "level.txt",
     "art/player.png", "art/coin.png", "art/crate.png", "art/ball.png",
     "art/stone.png", "art/dirt.png", "art/grass.png", "art/plank.png",
+    "sfx/jump.wav", "sfx/coin.wav", "sfx/land.wav",
 );
 
 // ───────────────────────────── level ─────────────────────────────
@@ -36,6 +37,14 @@ const FILES: &[(&str, &[u8])] = source::embed!(
 const TILE: f32 = 32.0;
 /// How far below the bottom of the map the player may fall before starting again from the spawn point.
 const FALL_MARGIN: f32 = 200.0;
+
+/// The sounds of `sfx/`, by what happens. Presentation only: nothing here reads or writes the simulation.
+#[derive(Clone, Copy, Default)]
+struct Sfx {
+    jump: SoundId,
+    coin: SoundId,
+    land: SoundId,
+}
 
 /// A coin: `Coin` on a line of its own in a prefab.
 #[derive(Clone, Copy, Default)]
@@ -79,6 +88,7 @@ struct PlatformerScene {
     air_vy: f32,
     facing: f32,
     was_grounded: bool,
+    sfx: Sfx,
     /// The recipes, pictures and key bindings from the data files.
     content: Content,
     loaded: bool,
@@ -104,6 +114,7 @@ impl PlatformerScene {
             air_vy: 0.0,
             facing: 1.0,
             was_grounded: false,
+            sfx: Sfx::default(),
             content,
             loaded: false,
             failed: false,
@@ -119,6 +130,8 @@ impl PlatformerScene {
         for name in ["player", "coin", "crate", "ball", "stone", "dirt", "grass", "plank"] {
             c.load_texture(e, name, &format!("art/{name}.png"))?;
         }
+        let mut sound = |name: &str| c.load_sound(e, name, &format!("sfx/{name}.wav"));
+        self.sfx = Sfx { jump: sound("jump")?, coin: sound("coin")?, land: sound("land")? };
         // The clips and pictures come first: the prefabs name them.
         for file in ["platformer.clips", "platformer.prefab", "backdrop.scene", "ferry.scene", "platformer.inputmap"] {
             c.load_file(file)?;
@@ -326,6 +339,7 @@ impl Scene for PlatformerScene {
         e.world.destroy(ev.trigger);
         self.coins_got += 1;
         e.camera.add_trauma(0.10);
+        e.play_sound_at(self.sfx.coin, p, PlayParams::default().volume(0.6));
     }
 
     fn on_fixed_update(&mut self, e: &mut Engine, dt: f32) {
@@ -385,6 +399,7 @@ impl Scene for PlatformerScene {
                 v.linear = vec2(0.0, 0.0);
             }
             e.camera.add_trauma(0.4);
+            e.play_sound_at(self.sfx.land, self.spawn, PlayParams::default().volume(0.7).pitch(0.6));
             return;
         }
 
@@ -415,6 +430,7 @@ impl Scene for PlatformerScene {
                 self.jump_buffer = 0.0;
                 self.coyote = 0.0;
                 Self::dust(e, tf.position + vec2(0.0, 22.0), 6, 90.0);
+                e.play_sound_at(self.sfx.jump, tf.position, PlayParams::default().volume(0.35));
             }
         }
         if e.input.action_released("jump") && vy < -160.0 {
@@ -426,6 +442,8 @@ impl Scene for PlatformerScene {
         if rb.on_ground && !self.was_grounded && self.air_vy > 380.0 {
             Self::dust(e, tf.position + vec2(0.0, 22.0), 8, 130.0);
             e.camera.add_trauma(clampf((self.air_vy - 380.0) / 1200.0, 0.0, 0.35));
+            let volume = clampf(self.air_vy / 1100.0, 0.25, 0.8);
+            e.play_sound_at(self.sfx.land, tf.position, PlayParams::default().volume(volume));
         }
         if !rb.on_ground {
             self.air_vy = vy;
@@ -621,5 +639,26 @@ mod tests {
             assert_eq!(size(tile), (16, 16), "{tile}");
         }
         assert_eq!(size("ball"), (24, 24));
+    }
+
+    /// Sounds are files like the pictures: what must hold is that they decode, are mono and audible without clipping,
+    /// and are compiled in (listed in `FILES`), so the program plays the same with and without `--data`.
+    #[test]
+    fn the_sound_files_decode_and_are_all_embedded() {
+        let dir = format!("{}/data/platformer/sfx", env!("CARGO_MANIFEST_DIR"));
+        let mut count = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let sound = prism::audio::Sound::decode_wav(&name, &std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(sound.channels(), 1, "{name} is mono: the mixer pans it");
+            let longest = if name == "music.wav" { 12.0 } else { 1.0 };
+            assert!((0.04..=longest).contains(&sound.seconds()), "{name} lasts {} s", sound.seconds());
+            let peak = sound.samples().iter().map(|s| s.unsigned_abs()).max().unwrap();
+            assert!((3000..32767).contains(&peak), "{name}: audible but not clipped, peak {peak}");
+            assert!(FILES.iter().any(|(n, _)| *n == format!("sfx/{name}")), "sfx/{name} is not in FILES");
+            count += 1;
+        }
+        assert_eq!(count, 3, "{dir} holds the sounds the game loads");
     }
 }

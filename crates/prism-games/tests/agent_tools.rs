@@ -462,6 +462,20 @@ fn hello_has_the_same_command_line_as_the_games() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Copies a data folder with everything in it (pictures in `art/`, sounds in `sfx/`, ...).
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
 fn platformer_data() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("data/platformer")
 }
@@ -479,17 +493,7 @@ fn the_platformer_runs_the_same_from_its_data_folder_as_from_the_program() {
 #[test]
 fn a_mistake_in_a_platformer_data_file_is_reported_with_its_place_and_stops_the_run() {
     let copy = scratch("platformer_data");
-    for entry in std::fs::read_dir(platformer_data()).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file() {
-            std::fs::copy(&path, copy.join(path.file_name().unwrap())).unwrap();
-        }
-    }
-    std::fs::create_dir_all(copy.join("art")).unwrap();
-    for entry in std::fs::read_dir(platformer_data().join("art")).unwrap() {
-        let path = entry.unwrap().path();
-        std::fs::copy(&path, copy.join("art").join(path.file_name().unwrap())).unwrap();
-    }
+    copy_dir(&platformer_data(), &copy);
     let prefab = copy.join("platformer.prefab");
     let broken = std::fs::read_to_string(&prefab).unwrap().replacen("color=", "colour=", 1);
     std::fs::write(&prefab, broken).unwrap();
@@ -508,16 +512,51 @@ fn arena_data() -> PathBuf {
 /// A copy of the arena's data folder to break.
 fn copy_arena_data(name: &str) -> PathBuf {
     let copy = scratch(name);
-    std::fs::create_dir_all(copy.join("art")).unwrap();
-    for (from, to) in [(arena_data(), copy.clone()), (arena_data().join("art"), copy.join("art"))] {
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_file() {
-                std::fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
-            }
-        }
-    }
+    copy_dir(&arena_data(), &copy);
     copy
+}
+
+/// The audio hash a run's `--report` carries.
+fn audio_hash(report: &Path) -> String {
+    let json = std::fs::read_to_string(report).expect("a report");
+    let tail = json.split("\"audio\": {").nth(1).unwrap_or_else(|| panic!("no audio block:\n{json}"));
+    let at = tail.find("\"hash\": \"").unwrap_or_else(|| panic!("no audio hash:\n{json}")) + "\"hash\": \"".len();
+    tail[at..at + 16].to_owned()
+}
+
+/// The sounds are data like the pictures: the same bytes make the same mix whether they come from inside the program,
+/// from a folder, or from a `.pak`, and a game that plays sounds has a nonzero, reproducible audio hash.
+#[test]
+fn the_sound_is_the_same_from_the_program_a_folder_and_a_pak() {
+    let dir = scratch("sound_modes");
+    for (game, data, args) in [
+        ("demo", platformer_data(), vec!["--autopilot", "--frames", "400", "--seed", "7"]),
+        ("arena", arena_data(), vec!["--autopilot", "--frames", "900", "--seed", "3"]),
+    ] {
+        let pak = dir.join(format!("{game}.pak"));
+        std::fs::write(&pak, prism::pak::pack_dir(&data).unwrap()).unwrap();
+        let run = |extra: &[&str], report: &Path| {
+            let mut a = vec!["--headless", "--size", "320x180", "--report", s(report)];
+            a.extend(&args);
+            a.extend(extra);
+            let out = if game == "demo" { demo(&a) } else { arena(&a) };
+            assert!(out.status.success(), "{game}: {}", text(&out.stderr));
+            let json = std::fs::read_to_string(report).unwrap();
+            assert!(
+                !json.contains("\"voices_started\": 0,") && !json.contains("\"peak\": 0.0,"),
+                "{game} is silent:\n{json}"
+            );
+            audio_hash(report)
+        };
+        let inside = run(&[], &dir.join(format!("{game}-inside.json")));
+        let loose = run(&["--data", s(&data)], &dir.join(format!("{game}-loose.json")));
+        let packed = run(&["--data", s(&pak)], &dir.join(format!("{game}-pak.json")));
+        assert_eq!(inside, loose, "{game}: a folder plays the same");
+        assert_eq!(inside, packed, "{game}: a pak plays the same");
+        let again = run(&[], &dir.join(format!("{game}-again.json")));
+        assert_eq!(inside, again, "{game}: and the same every time");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

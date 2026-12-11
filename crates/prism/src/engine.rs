@@ -6,7 +6,8 @@
 //!    events -> lifetimes;
 //! 3. `Scene::on_update(dt)` (variable rate: put input handling and camera logic here);
 //! 4. animations, particles, camera;
-//! 5. render (sprites are interpolated between the last two fixed steps).
+//! 5. audio: the mixer renders this frame's share of sound ([`Engine::audio`]);
+//! 6. render (sprites are interpolated between the last two fixed steps).
 //!
 //! `Engine::step(0.0)` advances exactly one fixed step per frame, which makes runs fully
 //! deterministic: the basis for the headless tests and replays.
@@ -23,8 +24,8 @@
 //!
 //! `set_scene()` takes effect at the start of the next step. By default every scene starts from a
 //! clean slate ([`EngineConfig::reset_world_on_scene_change`]): the previous scene's entities,
-//! particles, camera state and physics settings are discarded, and `time_scale` and `paused` go back
-//! to normal. The very first scene does not trigger a reset: whatever the host set up beforehand is kept.
+//! particles, camera state and physics settings are discarded, sounds that are playing are stopped (the loaded
+//! ones stay), and `time_scale` and `paused` go back to normal. The very first scene does not trigger a reset: whatever the host set up beforehand is kept.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -33,6 +34,7 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use crate::animation::update_animations;
+use crate::audio::{Audio, PlayParams, SoundId, VoiceId};
 use crate::camera::Camera2D;
 use crate::components::{BodyType, CameraTarget, Collider, Lifetime, RigidBody, Shape, Sprite, Transform, Velocity};
 use crate::dump::DumpRegistry;
@@ -48,7 +50,7 @@ use crate::quality::{QualityConfig, QualityGovernor};
 use crate::renderer::{Backend, Renderer, RendererError, SpriteInstance, create_renderer};
 use crate::stats::FrameStats;
 use crate::tilemap::Tilemap;
-use crate::types::{Color, Rect, Rng, TextureId, Vec2, clampf, vec2};
+use crate::types::{Color, Rect, Rng, TextureId, Vec2, clampf, maxf, vec2};
 
 const MAX_DIMENSION: i32 = 16384;
 
@@ -223,6 +225,10 @@ pub struct Engine {
     pub particles: ParticleSystem,
     pub rng: Rng,
     pub renderer: Box<dyn Renderer>,
+    /// Sound: a bank of named sounds and a mixer, advanced once per frame by the frame's *real* time, so music and
+    /// menu sounds keep playing while `paused` or in slow motion. Presentation only: never hashed, never read by the
+    /// simulation (`docs/AUDIO.md`).
+    pub audio: Audio,
 
     /// Simulation speed multiplier (0 = frozen, 0.25 = slow motion, 2 = fast-forward) and a pause
     /// switch. They scale fixed steps, animation, particles and the camera; `Scene::on_update`
@@ -297,6 +303,7 @@ impl Engine {
             particles,
             rng: Rng::new(config.seed),
             renderer,
+            audio: Audio::new(),
             time_scale: 1.0,
             paused: false,
             debug_overlay: false,
@@ -439,8 +446,8 @@ impl Engine {
     }
 
     /// Destroys all entities and starts the camera, particles and physics settings from scratch.
-    /// Scenes can call this to restart themselves. Input bindings, textures, the RNG and the
-    /// simulation clock are kept.
+    /// Scenes can call this to restart themselves. Input bindings, textures, loaded sounds, the RNG
+    /// and the simulation clock are kept; sounds that are playing keep playing.
     pub fn reset_world(&mut self) {
         self.world.clear();
         self.particles.clear();
@@ -472,6 +479,7 @@ impl Engine {
             drop(old);
             if clean {
                 self.reset_world();
+                self.audio.stop_all(); // a menu must not inherit the level's music
                 self.time_scale = 1.0; // a scene that left the game paused or in slow motion must not leak that
                 self.paused = false;
             }
@@ -587,6 +595,7 @@ impl Engine {
         update_animations(&mut self.world, fdt);
         self.particles.update(fdt);
         self.update_camera(fdt);
+        self.audio.advance(real_dt);
 
         self.render();
         self.frame += 1;
@@ -797,6 +806,15 @@ impl Engine {
         self.camera.screen_to_world(s)
     }
 
+    /// Plays `id` as if it happened at world position `at`: panned by where that is on screen (hard left or right at
+    /// the edge of the view, never past 70 %), at the volume and pitch in `params` (its `pan` is replaced). Like all
+    /// audio this is presentation: it reads the camera and writes nothing the simulation can see.
+    pub fn play_sound_at(&mut self, id: SoundId, at: Vec2, params: PlayParams) -> VoiceId {
+        let half = maxf(1.0, self.camera.viewport.x * 0.5 / maxf(0.1, self.camera.zoom));
+        let pan = clampf((at.x - self.camera.position.x) / half, -1.0, 1.0) * 0.7;
+        self.audio.play(id, params.pan(pan))
+    }
+
     pub fn spawn_static_rect(&mut self, pos: Vec2, size: Vec2, color: Color, z: i32) -> Entity {
         let e = self.world.create();
         self.world.insert(e, Transform::new(pos));
@@ -981,6 +999,82 @@ mod tests {
 
     fn engine() -> Engine {
         Engine::new(soft_cfg(320, 180)).expect("software engine")
+    }
+
+    fn beep(e: &mut Engine) -> crate::audio::SoundId {
+        let s = crate::audio::Sound::from_pcm16(crate::audio::OUT_RATE, 1, vec![8000; 48_000 * 10]).unwrap();
+        e.audio.add("beep", s)
+    }
+
+    #[test]
+    fn every_step_mixes_its_share_of_sound_and_pause_does_not_silence_it() {
+        let mut e = engine();
+        e.set_scene(Box::new(CountScene::default()));
+        let id = beep(&mut e);
+        e.audio.play(id, crate::audio::PlayParams::default());
+        for _ in 0..60 {
+            e.step(0.0);
+        }
+        assert_eq!(e.audio.stats().frames, 48_000, "step(0.0) is one fixed step: 1/60 s = 800 frames, 60 times");
+        e.paused = true;
+        e.time_scale = 0.0;
+        for _ in 0..60 {
+            e.step(0.0);
+        }
+        assert_eq!(e.audio.stats().frames, 96_000, "audio runs on real time: a paused game keeps its music");
+        assert!(e.audio.stats().peak > 0.1);
+        // a frame of 20 ms mixes 20 ms, whatever the fixed rate (0.02 as an f32 is a hair short: the missing
+        // fraction of a frame is owed to the next one, so nothing is lost)
+        e.step(0.02);
+        assert!((96_959..=96_960).contains(&e.audio.stats().frames), "{}", e.audio.stats().frames);
+    }
+
+    #[test]
+    fn a_sound_in_the_world_is_panned_by_where_it_is_on_screen() {
+        let mut e = engine(); // 320 wide, camera at the origin, zoom 1: the view spans -160..160
+        let id = beep(&mut e);
+        let left_of = |e: &mut Engine, x: f32| {
+            let mut out = [0.0_f32; 2];
+            e.audio.stop_all();
+            e.play_sound_at(id, vec2(x, 0.0), PlayParams::default());
+            e.audio.mixer().render(&mut out);
+            (out[0], out[1])
+        };
+        let (l, r) = left_of(&mut e, 0.0);
+        assert!((l - r).abs() < 1e-6 && l > 0.0, "straight ahead is centred: {l} {r}");
+        let (l, r) = left_of(&mut e, -160.0);
+        assert!(l > 0.2 && r < 0.1 && l > 3.0 * r, "at the left edge it is mostly left: {l} {r}");
+        let (l2, r2) = left_of(&mut e, -10_000.0);
+        assert!((l2 - l).abs() < 1e-6 && (r2 - r).abs() < 1e-6, "far away is no harder than the edge");
+        e.camera.zoom = 2.0;
+        let (l, r) = left_of(&mut e, 80.0); // the right edge of a zoomed-in view
+        assert!(r > 3.0 * l, "zoom narrows the view: {l} {r}");
+    }
+
+    #[test]
+    fn sound_is_not_part_of_the_state_hash_and_a_scene_change_stops_it() {
+        let run = |sound: bool| {
+            let mut e = engine();
+            e.set_scene(Box::new(CountScene::default()));
+            let id = beep(&mut e);
+            let v = if sound {
+                e.audio.play(id, crate::audio::PlayParams::default().music())
+            } else {
+                crate::audio::VoiceId::NONE
+            };
+            for _ in 0..30 {
+                e.step(0.0);
+            }
+            (e.state_hash(), e, v)
+        };
+        let (quiet, ..) = run(false);
+        let (loud, mut e, v) = run(true);
+        assert_eq!(quiet, loud, "playing a sound cannot change the simulation");
+        assert!(e.audio.is_playing(v));
+        e.set_scene(Box::new(CountScene::default()));
+        e.step(0.0);
+        assert!(!e.audio.is_playing(v), "a new scene starts in silence");
+        assert!(e.audio.id("beep").is_some(), "but the loaded sounds stay");
     }
 
     #[derive(Default, Clone, Copy, Debug)]

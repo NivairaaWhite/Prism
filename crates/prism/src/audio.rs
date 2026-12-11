@@ -594,6 +594,13 @@ impl<W: Write + Seek> AudioSink for WavSink<W> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SoundId(u32);
 
+impl Default for SoundId {
+    /// No sound: playing it does nothing. A game can hold a struct of ids before its files are loaded.
+    fn default() -> Self {
+        SoundId(u32::MAX)
+    }
+}
+
 /// What the mixer has produced so far: for tests, `--report` and `--verify-determinism`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioStats {
@@ -1040,6 +1047,7 @@ mod tests {
         assert_eq!(a.names().collect::<Vec<_>>(), ["beep"]);
         assert_eq!(a.play_named("nope", PlayParams::default()), VoiceId::NONE);
         assert_eq!(a.play(SoundId(99), PlayParams::default()), VoiceId::NONE);
+        assert_eq!(a.play(SoundId::default(), PlayParams::default()), VoiceId::NONE, "the default id is no sound");
         let v = a.play_named("beep", PlayParams::default());
         assert!(a.is_playing(v) && a.stop(v) && !a.is_playing(v));
     }

@@ -1084,4 +1084,25 @@ mod tests {
         assert_eq!(size("bullet_player"), (8, 8));
         assert_eq!(size("bullet_enemy"), (8, 8));
     }
+
+    /// Sounds are files like the pictures: what must hold is that they decode, are mono and audible without clipping,
+    /// and are compiled in (listed in `FILES`), so the program plays the same with and without `--data`.
+    #[test]
+    fn the_sound_files_decode_and_are_all_embedded() {
+        let dir = format!("{}/data/arena/sfx", env!("CARGO_MANIFEST_DIR"));
+        let mut count = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let sound = prism::audio::Sound::decode_wav(&name, &std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(sound.channels(), 1, "{name} is mono: the mixer pans it");
+            let longest = if name == "music.wav" { 12.0 } else { 1.0 };
+            assert!((0.04..=longest).contains(&sound.seconds()), "{name} lasts {} s", sound.seconds());
+            let peak = sound.samples().iter().map(|s| s.unsigned_abs()).max().unwrap();
+            assert!((3000..32767).contains(&peak), "{name}: audible but not clipped, peak {peak}");
+            assert!(super::super::FILES.iter().any(|(n, _)| *n == format!("sfx/{name}")), "sfx/{name} is not in FILES");
+            count += 1;
+        }
+        assert_eq!(count, 9, "{dir} holds the sounds the game loads");
+    }
 }

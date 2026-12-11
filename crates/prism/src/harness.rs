@@ -37,6 +37,7 @@ use std::io::{BufWriter, Write};
 use std::ops::RangeInclusive;
 use std::process::ExitCode;
 
+use crate::audio::{AudioStats, WavSink};
 use crate::diag::{ParseError, did_you_mean};
 use crate::dump::DumpRegistry;
 use crate::engine::{Engine, EngineConfig, Scene, ScriptedKey};
@@ -234,6 +235,8 @@ pub struct CommonOptions {
     pub input_script: Vec<ScriptedKey>,
     /// Path of the JSON world dump; `None` = off.
     pub dump_state: Option<String>,
+    /// Path of the WAV file everything the game plays is written to (headless); `None` = off.
+    pub audio_dump: Option<String>,
     /// Frame after whose step the world is dumped; `None` = after the last frame.
     pub dump_at: Option<i32>,
     /// `0`: the game's default.
@@ -265,6 +268,7 @@ impl Default for CommonOptions {
             input_file: None,
             input_script: Vec::new(),
             dump_state: None,
+            audio_dump: None,
             dump_at: None,
             frames: 0,
             width: 1280,
@@ -367,6 +371,8 @@ struct RunResult {
     /// `--dump-state` given: was the file written (`false`: its frame was beyond `--frames`)?
     dump_written: Option<bool>,
     frame_times: FrameStats,
+    /// What the mixer produced: frames, hash of the samples, peak level, sounds started.
+    audio: AudioStats,
 }
 
 fn make_config<G: Game>(run: &Run<G::Options>, headless: bool) -> EngineConfig {
@@ -424,6 +430,12 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
             Err(e) => eprintln!("[{}] cannot write {path}: {e}", G::TAG),
         }
     }
+    if with_shots && let Some(path) = &o.audio_dump {
+        let file = File::create(path).map_err(|e| format!("cannot write the --audio-dump file {path}: {e}"))?;
+        let sink = WavSink::new(BufWriter::new(file))
+            .map_err(|e| format!("cannot write the --audio-dump file {path}: {e}"))?;
+        engine.audio.set_sink(Box::new(sink));
+    }
     let dump_path = if with_shots { o.dump_state.as_deref() } else { None };
     let mut dump_written = dump_path.map(|_| false);
     let mut fired = vec![false; o.shots.len()];
@@ -451,6 +463,9 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
     if let Some(mut t) = trace {
         let _ = t.flush();
     }
+    if with_shots && let Some(path) = &o.audio_dump {
+        engine.audio.finish().map_err(|e| format!("cannot write the --audio-dump file {path}: {e}"))?;
+    }
     Ok(RunResult {
         hash: engine.capture_frame().map_or(0, |img| img.hash()),
         state_hash: engine.state_hash(),
@@ -459,6 +474,7 @@ fn run_headless<G: Game>(run: &Run<G::Options>, frames: i32, with_shots: bool) -
         shots_reached: if with_shots { fired } else { Vec::new() },
         dump_written,
         frame_times: engine.frame_stats().clone(),
+        audio: engine.audio.stats(),
     })
 }
 
@@ -565,6 +581,12 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
             Ok(())
         },
     );
+    cli.text(
+        "--audio-dump",
+        "PATH",
+        "headless: write everything the game plays to PATH as a 48 kHz stereo WAV (the report always carries its hash)",
+        |r, v| r.common.audio_dump = Some(v),
+    );
     cli.flag("--help", "show this message", |r| r.common.help = true);
 }
 
@@ -643,6 +665,22 @@ fn write_report<G: Game>(run: &Run<G::Options>, report: &Report<'_>) -> Result<(
         Some(b) => w.field_bool("deterministic", b),
         None => w.key("deterministic").null(),
     };
+    match report.result {
+        Some(r) => {
+            let a = &r.audio;
+            w.key("audio").begin_object();
+            w.field_u64("frames", a.frames).field_hex("hash", a.hash).field_f64("peak", f64::from(a.peak));
+            w.field_u64("voices_started", a.started).field_u64("voices_stolen", a.stolen);
+            match &o.audio_dump {
+                Some(path) => w.field_str("dump", path),
+                None => w.key("dump").null(),
+            };
+            w.end_object();
+        }
+        None => {
+            w.key("audio").null();
+        }
+    }
     match &o.expect_state_hash {
         Some(h) => w.field_str("expected_state_hash", h),
         None => w.key("expected_state_hash").null(),
@@ -838,17 +876,18 @@ fn execute<G: Game>(run: &Run<G::Options>) -> Result<i32, String> {
     let mut golden_match = None;
     if o.verify_determinism {
         let again = run_headless::<G>(run, frames, false)?;
-        if again.hash != r.hash || again.state_hash != r.state_hash {
+        if again.hash != r.hash || again.state_hash != r.state_hash || again.audio != r.audio {
             let m = format!(
-                "NOT DETERMINISTIC: frame hash {:016x} vs {:016x}, state hash {:016x} vs {:016x} on an identical rerun",
-                r.hash, again.hash, r.state_hash, again.state_hash
+                "NOT DETERMINISTIC: frame hash {:016x} vs {:016x}, state hash {:016x} vs {:016x}, audio hash {:016x} vs \
+                 {:016x} on an identical rerun",
+                r.hash, again.hash, r.state_hash, again.state_hash, r.audio.hash, again.audio.hash
             );
             eprintln!("[{tag}] {m}");
             problems.push(m);
             deterministic = Some(false);
             code = 3;
         } else {
-            say!("[{tag}] deterministic: two identical runs produced the same final frame and state");
+            say!("[{tag}] deterministic: two identical runs produced the same final frame, state and sound");
             deterministic = Some(true);
         }
     }
@@ -1060,5 +1099,82 @@ mod tests {
         assert_eq!(again, 0, "the traced final hash is the golden value");
         assert!(crate::image::Image::load_png(&shot).is_ok(), "the screenshot is a valid PNG");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Plays a one-second tone at frame 5 of the run, from `on_update` like a real game would.
+    struct Chime {
+        frame: u32,
+    }
+    impl Scene for Chime {
+        fn on_enter(&mut self, e: &mut Engine) {
+            let tone: Vec<i16> = (0..48_000).map(|i| if (i / 50) % 2 == 0 { 9000 } else { -9000 }).collect();
+            e.audio.add("tone", crate::audio::Sound::from_pcm16(48_000, 1, tone).unwrap());
+        }
+        fn on_update(&mut self, e: &mut Engine, _: f32) {
+            if self.frame == 5 {
+                e.audio.play_named("tone", crate::audio::PlayParams::default().pan(-1.0));
+            }
+            self.frame += 1;
+        }
+    }
+
+    struct ChimeGame;
+    impl Game for ChimeGame {
+        type Options = ();
+        const BINARY: &'static str = "chime";
+        const TITLE: &'static str = "Chime";
+        const TAG: &'static str = "chime";
+        const DEFAULT_FRAMES: i32 = 30;
+        fn make_scene(_: &CommonOptions, _: &()) -> Result<Box<dyn Scene>, String> {
+            Ok(Box::new(Chime { frame: 0 }))
+        }
+    }
+
+    #[test]
+    fn what_a_game_plays_is_dumped_hashed_reported_and_checked_for_determinism() {
+        let dir = std::env::temp_dir().join(format!("prism-audio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (wav, a, b) = (dir.join("play.wav"), dir.join("a.json"), dir.join("b.json"));
+        let p = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let run = |extra: &[&str], report: &std::path::Path| {
+            let mut a = args(&["--headless", "--size", "64x64", "--frames", "30", "--verify-determinism"]);
+            a.extend(extra.iter().map(|s| (*s).to_owned()));
+            a.extend(args(&["--report", &p(report)]));
+            run_game_with_args::<ChimeGame>(&a)
+        };
+        assert_eq!(run(&["--audio-dump", &p(&wav)], &a), 0);
+        assert_eq!(run(&[], &b), 0);
+
+        let sound = crate::audio::Sound::decode_wav("play.wav", &std::fs::read(&wav).unwrap()).unwrap();
+        assert_eq!((sound.rate(), sound.channels(), sound.frames()), (48_000, 2, 30 * 800), "30 frames at 60 Hz");
+        let (left, right): (Vec<i16>, Vec<i16>) = sound.samples().chunks(2).map(|f| (f[0], f[1])).unzip();
+        assert!(left[..5 * 800].iter().all(|&x| x == 0), "silence until the tone starts at frame 5");
+        assert!(left[5 * 800..].iter().any(|&x| x > 8000), "then the tone, on the left");
+        assert!(right.iter().all(|&x| x == 0), "panned hard left");
+
+        let (a, b) = (std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&b).unwrap());
+        for needle in ["\"audio\": {", "\"frames\": 24000", "\"voices_started\": 1", "\"voices_stolen\": 0"] {
+            assert!(a.contains(needle), "report lacks {needle}:\n{a}");
+        }
+        let hash_of = |json: &str| {
+            json.split("\"audio\"").nth(1).and_then(|t| t.split("\"hash\": ").nth(1)).map(|t| t[..18].to_owned())
+        };
+        assert_eq!(hash_of(&a), hash_of(&b), "dumping the sound to a file does not change it");
+        assert!(a.contains("play.wav") && b.contains("\"dump\": null"), "{a}\n{b}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unwritable_audio_dump_is_a_fatal_error_not_silence() {
+        let code = run_game_with_args::<ChimeGame>(&args(&[
+            "--headless",
+            "--size",
+            "64x64",
+            "--frames",
+            "3",
+            "--audio-dump",
+            "/this/folder/does/not/exist/out.wav",
+        ]));
+        assert_eq!(code, 1);
     }
 }

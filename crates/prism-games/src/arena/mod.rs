@@ -43,6 +43,8 @@ const FILES: &[(&str, &[u8])] = source::embed!(
     "art/enemy0.png", "art/enemy1.png", "art/enemy2.png", "art/enemy3.png", "art/enemy4.png",
     "art/pickup0.png", "art/pickup1.png", "art/pickup2.png", "art/pickup3.png",
     "art/bullet_player.png", "art/bullet_enemy.png", "art/marker.png",
+    "sfx/shoot.wav", "sfx/hit.wav", "sfx/kill.wav", "sfx/pickup.wav", "sfx/dash.wav", "sfx/hurt.wav", "sfx/death.wav",
+    "sfx/wave.wav", "sfx/music.wav",
 );
 
 /// How many `art/floorN.png` pictures the floor is paved with.
@@ -122,6 +124,39 @@ impl Art {
     }
 }
 
+/// The sounds of `sfx/`, by what happens. Presentation only: playing one never touches the simulation.
+#[derive(Clone, Copy, Default)]
+struct Sfx {
+    shoot: SoundId,
+    hit: SoundId,
+    kill: SoundId,
+    pickup: SoundId,
+    dash: SoundId,
+    hurt: SoundId,
+    death: SoundId,
+    wave: SoundId,
+    music: SoundId,
+}
+
+impl Sfx {
+    /// Reads every sound of `sfx/` into `engine.audio` (once per run).
+    fn load(&mut self, e: &mut Engine, c: &mut Content) -> Result<(), ParseError> {
+        let mut sound = |name: &str| c.load_sound(e, name, &format!("sfx/{name}.wav"));
+        *self = Sfx {
+            shoot: sound("shoot")?,
+            hit: sound("hit")?,
+            kill: sound("kill")?,
+            pickup: sound("pickup")?,
+            dash: sound("dash")?,
+            hurt: sound("hurt")?,
+            death: sound("death")?,
+            wave: sound("wave")?,
+            music: sound("music")?,
+        };
+        Ok(())
+    }
+}
+
 /// Lives for the whole app run and is shared by all three scenes.
 struct Session {
     map: ArenaMap,
@@ -131,6 +166,7 @@ struct Session {
     seed: u64,
     autopilot: bool,
     art: Art,
+    sfx: Sfx,
     /// The game's data files: pictures, sheets and clips, keys.
     content: Content,
     /// Sheet layouts and clips from `arena.clips`; every spawned enemy / pickup starts from a copy (cheap: the clips
@@ -174,6 +210,7 @@ impl Session {
         self.content.load_file("arena.inputmap")?;
         self.content.bind_inputs(&mut e.input, "arena")?;
         self.art.load(e, &mut self.content, self.rules.enemies.len())?;
+        self.sfx.load(e, &mut self.content)?;
         self.read_sheets()
     }
 
@@ -534,6 +571,7 @@ impl PlayScene {
             self.invuln = maxf(self.invuln, t.dash_invuln);
             self.dash_buffer = 0.0;
             burst(e, pos, Puff::new(10, 0x4DD2FF, 160.0, 6.0, 0.3));
+            self.cue(e, self.s.borrow().sfx.dash, pos, 0.5);
         }
         let linear = if self.dash_time > 0.0 {
             self.dash_dir * t.dash_speed
@@ -577,6 +615,14 @@ impl PlayScene {
         }
         burst(e, from + self.aim * (t.player_radius + 8.0), Puff::new(3, 0xFFF2A8, 140.0, 4.0, 0.12).square());
         e.camera.add_trauma(0.015);
+        self.cue(e, self.s.borrow().sfx.shoot, from, 0.3);
+    }
+
+    /// Starts a sound effect where it happens. Presentation only: no RNG, nothing written to the world. The pitch
+    /// wobbles a little from a counter so a stream of shots does not sound like one sample repeated.
+    fn cue(&self, e: &mut Engine, id: SoundId, at: Vec2, volume: f32) {
+        let wobble = (e.audio.stats().started * 7 % 5) as f32 - 2.0;
+        e.play_sound_at(id, at, PlayParams::default().volume(volume).pitch(1.0 + 0.03 * wobble));
     }
 
     fn update_aim(&mut self, e: &mut Engine) {
@@ -651,6 +697,7 @@ impl PlayScene {
             v.linear += dir * 320.0;
         }
         burst(e, pos, Puff::new(14, 0xFF4060, 220.0, 6.0, 0.45));
+        self.cue(e, self.s.borrow().sfx.hurt, pos, 0.7);
         if self.hp <= 0.0 {
             self.die(e, pos);
         }
@@ -662,6 +709,7 @@ impl PlayScene {
         burst(e, pos, Puff::new(60, 0x4DD2FF, 380.0, 8.0, 0.9));
         burst(e, pos, Puff::new(30, 0xFFFFFF, 260.0, 5.0, 0.6).square());
         e.camera.add_trauma(1.0);
+        self.cue(e, self.s.borrow().sfx.death, pos, 0.9);
         if let Some(spr) = e.world.get_mut::<Sprite>(self.player) {
             spr.visible = false;
         }
@@ -1045,6 +1093,8 @@ impl PlayScene {
         burst(e, pos, Puff::new(3, d.color.0, 150.0, 4.0, 0.25).square());
         if dead {
             self.kill_enemy(e, id);
+        } else {
+            self.cue(e, self.s.borrow().sfx.hit, pos, 0.35);
         }
     }
 
@@ -1067,6 +1117,7 @@ impl PlayScene {
         burst(e, pos, Puff::new((8.0 + d.radius) as u32, d.color.0, 260.0, 7.0, 0.55));
         burst(e, pos, Puff::new(6, 0xFFFFFF, 200.0, 4.0, 0.3).square());
         e.camera.add_trauma(if d.radius > 14.0 { 0.28 } else { 0.08 });
+        self.cue(e, self.s.borrow().sfx.kill, pos, if d.radius > 14.0 { 0.9 } else { 0.55 });
         if d.radius > 14.0 {
             self.hitstop = maxf(self.hitstop, 0.05);
         }
@@ -1118,6 +1169,7 @@ impl PlayScene {
     fn collect(&mut self, e: &mut Engine, kind: PickupKind) {
         let pos = e.world.get::<Transform>(self.player).map_or(Vec2::ZERO, |t| t.position);
         burst(e, pos, Puff::new(16, self.rules.pickups[kind as usize].color.0, 240.0, 6.0, 0.5));
+        self.cue(e, self.s.borrow().sfx.pickup, pos, 0.55);
         match kind {
             PickupKind::Health => {
                 self.hp = minf(self.tune.player_hp, self.hp + 30.0);
@@ -1171,6 +1223,7 @@ impl PlayScene {
                     ..ParticleBurst::default()
                 });
                 e.camera.add_trauma(0.7);
+                self.cue(e, self.s.borrow().sfx.kill, pos, 1.0);
                 self.show_toast("NOVA!");
             }
         }
@@ -1215,6 +1268,7 @@ impl PlayScene {
                 self.qpos = 0;
                 self.spawn_t = 0.2;
                 self.banner_t = 2.0;
+                e.audio.play(self.s.borrow().sfx.wave, PlayParams::default().volume(0.5));
             }
         } else if queue_left {
             self.spawn_t -= dt;
@@ -1447,6 +1501,9 @@ impl Scene for PlayScene {
             h.add_i32(x.kind as i32);
             h.add_float(x.time);
         });
+
+        // The music loops until the scene ends (a scene change stops every sound).
+        e.audio.play(self.s.borrow().sfx.music, PlayParams::default().music().volume(0.35));
     }
 
     fn on_hash(&self, _: &Engine, h: &mut StateHasher) {
@@ -1879,6 +1936,7 @@ impl Game for Arena {
             seed: common.seed,
             autopilot: common.autopilot,
             art: Art::default(),
+            sfx: Sfx::default(),
             content,
             player_sheet: Animator::default(),
             enemy_anim: Animator::default(),

@@ -32,6 +32,7 @@ use std::time::Instant;
 
 use crate::animation::{AnimClip, Animator, Clips};
 use crate::assets::{AssetSource, HotReload};
+use crate::audio::SoundId;
 use crate::components::*;
 use crate::diag::ParseError;
 use crate::ecs::{Entity, World};
@@ -203,6 +204,8 @@ pub struct Content {
     /// Poll the source for edits in [`poll`](Content::poll). On in debug builds, off in release builds.
     pub hot_reload: bool,
     texture_files: BTreeMap<String, TextureId>,
+    /// Loaded `.wav` file -> the name of the sound in `engine.audio`.
+    sound_files: BTreeMap<String, String>,
     bound_inputs: Vec<String>,
 }
 
@@ -229,6 +232,7 @@ impl Content {
             hot: HotReload::default(),
             hot_reload: cfg!(debug_assertions),
             texture_files: BTreeMap::new(),
+            sound_files: BTreeMap::new(),
             bound_inputs: Vec::new(),
         };
         c.component::<Transform>("Transform");
@@ -490,7 +494,8 @@ impl Content {
 
     // ───────────────────────── loose files and hot reload ─────────────────────────
 
-    /// Where [`load_file`](Content::load_file) and [`load_texture`](Content::load_texture) read from.
+    /// Where [`load_file`](Content::load_file), [`load_texture`](Content::load_texture) and
+    /// [`load_sound`](Content::load_sound) read from.
     pub fn set_source(&mut self, source: impl AssetSource + 'static) {
         self.source = Some(Box::new(source));
     }
@@ -545,6 +550,18 @@ impl Content {
         Ok(id)
     }
 
+    /// Reads a WAV file from the source and adds it to `engine.audio` as sound `name`. An edit to the file later
+    /// replaces the sound under the same [`SoundId`]: the next `play` uses the new one.
+    ///
+    /// # Errors
+    /// The file is not in the source, or is not a WAV Prism reads ([`Sound::decode_wav`] says what is wrong).
+    pub fn load_sound(&mut self, e: &mut Engine, name: &str, file: &str) -> Result<SoundId, ParseError> {
+        let id = e.audio.add_wav(name, file, &self.source()?.read(file)?)?;
+        self.sound_files.insert(file.to_owned(), name.to_owned());
+        self.watch(file);
+        Ok(id)
+    }
+
     /// Call once per frame from `Scene::on_update` (never from a fixed update: the simulation does not read files).
     /// At most four times a second, and only when [`hot_reload`](Content::hot_reload) is on, it checks the watched
     /// files and applies the ones that changed. Cheap when nothing changed.
@@ -573,6 +590,8 @@ impl Content {
         for name in names {
             let result = if let Some(&id) = self.texture_files.get(&name) {
                 reload_texture(e, source, &name, id)
+            } else if let Some(sound) = self.sound_files.get(&name) {
+                reload_sound(e, source, &name, sound)
             } else if name.rsplit_once('.').is_some_and(|(_, ext)| FILE_EXTENSIONS.contains(&ext)) {
                 self.reload_text(e, source, &name)
             } else {
@@ -671,6 +690,10 @@ fn reload_texture(e: &mut Engine, source: &dyn AssetSource, file: &str, id: Text
     } else {
         Err(ParseError::whole(file, "its texture no longer exists in the renderer", "restart the game"))
     }
+}
+
+fn reload_sound(e: &mut Engine, source: &dyn AssetSource, file: &str, sound: &str) -> Result<(), ParseError> {
+    e.audio.add_wav(sound, file, &source.read(file)?).map(|_| ())
 }
 
 fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a str>) -> ParseError {
@@ -1252,6 +1275,7 @@ animator hero columns=8 frame=16,24 origin=4,2
     // ───────── loose files and hot reload ─────────
 
     use crate::assets::{DirSource, MemorySource, Stamp};
+    use crate::audio::Sound;
     use crate::engine::EngineConfig;
     use crate::image::Image;
     use crate::renderer::Backend;
@@ -1408,6 +1432,30 @@ spawn hero name=b at=30,40 Sprite.color=#0000FF
         assert_ne!(c.load_texture(&mut e, "shot", "art/shot.png").unwrap(), 0);
         assert!(c.reload_now(&mut e).reloaded.is_empty(), "bytes inside the program never change");
         assert!(c.load_texture(&mut e, "x", "art/shoot.png").unwrap_err().fix.contains("art/shot.png"));
+    }
+
+    #[test]
+    fn an_edited_sound_replaces_the_old_one_under_the_same_id_and_a_bad_file_keeps_it() {
+        let tone = |level: i16| Sound::from_pcm16(24_000, 1, vec![level; 240]).unwrap().to_wav();
+        let files = Files::default();
+        files.put("sfx/ding.wav", tone(1000));
+        let (mut e, mut c) = (soft_engine(), Content::new());
+        c.set_source(files.clone());
+        let id = c.load_sound(&mut e, "ding", "sfx/ding.wav").unwrap();
+        assert_eq!(e.audio.id("ding"), Some(id));
+        assert_eq!(e.audio.sound(id).unwrap().samples()[0], 1000);
+
+        files.put("sfx/ding.wav", tone(2000));
+        assert_eq!(c.reload_now(&mut e).reloaded, ["sfx/ding.wav"]);
+        assert_eq!(e.audio.sound(id).unwrap().samples()[0], 2000, "the edit is what plays next");
+        assert_eq!(c.load_sound(&mut e, "ding", "sfx/ding.wav").unwrap(), id, "loading a name twice reuses its id");
+
+        files.put("sfx/ding.wav", "not a sound");
+        let r = c.reload_now(&mut e);
+        assert!(r.errors[0].message.contains("not a WAV"), "{r:?}");
+        assert_eq!(e.audio.sound(id).unwrap().samples()[0], 2000, "a broken file leaves the last good sound");
+        let missing = c.load_sound(&mut e, "x", "sfx/dong.wav").unwrap_err();
+        assert!(missing.message.contains("not in this set") && missing.fix.contains("sfx/ding.wav"), "{missing}");
     }
 
     #[test]
