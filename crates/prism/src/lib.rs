@@ -21,6 +21,7 @@ pub mod ecs;
 pub mod engine;
 pub mod fmath;
 pub mod font;
+pub mod gamepad;
 pub mod harness;
 pub mod hash;
 pub mod image;
@@ -55,11 +56,12 @@ pub mod prelude {
     pub use crate::ecs::{Entity, NULL_ENTITY, World};
     pub use crate::engine::{Engine, EngineConfig, EngineError, Scene, ScriptedKey};
     pub use crate::fmath as fm;
+    pub use crate::gamepad::{MAX_PADS, PadAxis, PadButton, Stick};
     pub use crate::hash::StateHasher;
     pub use crate::image::{Image, rgba};
     pub use crate::impl_dump;
     pub use crate::impl_load;
-    pub use crate::input::{Input, Key, MouseButton};
+    pub use crate::input::{Input, InputEvent, Key, MouseButton, Source};
     pub use crate::json::JsonWriter;
     pub use crate::particles::{ParticleBurst, ParticleSystem};
     pub use crate::physics::{
