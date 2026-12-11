@@ -9,6 +9,7 @@
 pub mod animation;
 pub mod assets;
 pub mod atlas;
+pub mod audio;
 pub mod camera;
 pub mod components;
 pub mod content;
@@ -46,6 +47,7 @@ pub mod window;
 pub mod prelude {
     pub use crate::animation::{AnimClip, Animator, Clips};
     pub use crate::atlas::{Atlas, AtlasBuilder, AtlasOptions};
+    pub use crate::audio::{Audio, Bus, PlayParams, Sound, SoundId, VoiceId};
     pub use crate::camera::Camera2D;
     pub use crate::components::*;
     pub use crate::content::{Content, Load};

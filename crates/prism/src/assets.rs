@@ -136,7 +136,7 @@ impl AssetSource for DirSource {
         Some((u64::try_from(nanos).unwrap_or(u64::MAX), meta.len()))
     }
 
-    /// Modified within [`FRESH_FOR`] of now, or in the future (a clock that was set back counts as fresh too).
+    /// Modified within `FRESH_FOR` of now, or in the future (a clock that was set back counts as fresh too).
     fn is_fresh(&self, stamp: Stamp) -> bool {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         u128::from(stamp.0) + FRESH_FOR.as_nanos() > now
