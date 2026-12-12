@@ -82,18 +82,48 @@ animator hero columns=8 frame=16,24          # the sheet: frames per row, size o
 animator from it (clips are shared between all animators made from the same definition). Define animators before the
 files that use them.
 
-## Keys: `inputmap`
+## Keys and gamepads: `inputmap`
 
 ```prism
 prism inputmap 1
-action left  a left                          # action NAME KEY KEY ...: any of the keys triggers it
-action right d right
-action jump  space w up
+action left  a left pad:leftx- pad:dpadleft  # action NAME SOURCE SOURCE ...: any of them triggers it
+action right d right pad:leftx+ pad:dpadright
+action jump  space w up pad:south
+action fire  pad:rt pad:rb                   # a trigger, a bumper
 ```
 
-Key names are the ones `--input` scripts take: letters, digits, `left right up down`, `space enter escape tab
-backspace`, `shift ctrl` (and `lshift rshift lctrl rctrl`), `f1` to `f12`. `content.bind_inputs(&mut engine.input,
-"game")` binds the actions of `game.inputmap`; binding again replaces.
+A source is a key name or a gamepad source starting with `pad:`:
+
+| source | what it is |
+|---|---|
+| `a`, `space`, `left`, `f5` ... | a key: letters, digits, `left right up down`, `space enter escape tab backspace`, `shift ctrl` (and `lshift rshift lctrl rctrl`), `f1` to `f12` |
+| `pad:south` `pad:east` `pad:west` `pad:north` | the four face buttons by position (`pad:a`, `pad:b`, `pad:x`, `pad:y` are the Xbox names for the same four) |
+| `pad:lb` `pad:rb` `pad:back` `pad:start` `pad:l3` `pad:r3` | shoulders, back (`select`) and start, stick clicks |
+| `pad:dpadup` `pad:dpaddown` `pad:dpadleft` `pad:dpadright` | the d-pad |
+| `pad:leftx-` `pad:leftx+` `pad:lefty-` `pad:lefty+` (and `right...`) | one direction of a stick: `-` is left or up, `+` is right or down (+Y is down) |
+| `pad:lt` `pad:rt` | a trigger |
+
+Any connected pad drives an action. An action bound to a stick or trigger counts as down from half way (0.5), has
+the usual pressed and released edges, and also has an analog value: `input.action_value("fire")` is 0 to 1,
+`input.axis("left", "right")` is -1 to 1 (exactly -1, 0 or 1 when only keys are held), and
+`input.move_vector("left", "right", "up", "down")` is a vector of length 0 to 1 (a stick keeps its own length; keys
+give the unit diagonal). Sticks have a radial dead zone of 0.2 (`input.set_pad_deadzone`). `content.bind_inputs(&mut
+engine.input, "game")` binds the actions of `game.inputmap`; binding again replaces.
+
+A wrong word names the line and column: `pad:sout` gives `did you mean 'south'?`, a stick without a direction
+(`pad:leftx`) and a trigger with a minus (`pad:rt-`) say what to write instead.
+
+**Scripts.** `--input` files take gamepad lines too (a pad is `pad`, or `pad0`, up to `pad3`):
+
+```text
+20  pad south tap          # FRAME pad[N] BUTTON down|up|tap
+30  pad leftx 0.75         # FRAME pad[N] AXIS VALUE: sticks -1 to 1 (+Y down), triggers 0 to 1; it stays until changed
+70  pad1 rt 1
+90  pad disconnect         # FRAME pad[N] connect|disconnect: unplugging releases what the pad held
+```
+
+Real controllers need a driver layer that is not part of Prism yet (see `docs/HANDOFF_M6.md`); scripts and code
+(`engine.input.set_pad_button(0, PadButton::South, true)`) drive the same state a driver would.
 
 ## Friction and bounce by name: `materials`
 

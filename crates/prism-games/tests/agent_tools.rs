@@ -516,6 +516,41 @@ fn copy_arena_data(name: &str) -> PathBuf {
     copy
 }
 
+/// A gamepad plays both games through `--input`, with the same recorded-script path the keyboard uses.
+#[test]
+fn a_scripted_gamepad_plays_the_platformer_and_the_arena() {
+    let dir = scratch("gamepad_runs");
+    let run = |game: &str, script: Option<&str>, frames: &str| {
+        let mut a = vec!["--headless", "--size", "320x180", "--frames", frames, "--seed", "5"];
+        let (input, world) = (dir.join(format!("{game}.txt")), dir.join(format!("{game}-{}.json", script.is_some())));
+        if let Some(text) = script {
+            std::fs::write(&input, text).unwrap();
+            a.extend(["--input", s(&input)]);
+        }
+        a.extend(["--dump-state", s(&world)]);
+        let out = if game == "demo" { demo(&a) } else { arena(&a) };
+        assert!(out.status.success(), "{game}: {}", text(&out.stderr));
+        std::fs::read_to_string(&world).unwrap()
+    };
+
+    // platformer: push the left stick right, press the south button to jump
+    let walk = "10 pad leftx 1\n60 pad south tap\n";
+    assert!(run("demo", None, "120").contains("\"coins_got\": 0"), "standing still collects nothing");
+    let walked = run("demo", Some(walk), "120");
+    assert!(!walked.contains("\"coins_got\": 0"), "the stick walks the player into coins:\n{walked}");
+    assert_eq!(walked, run("demo", Some(walk), "120"), "and a pad run is as reproducible as any other");
+
+    // arena: the right stick aims (the mouse never moves), a trigger fires
+    let compact = |json: String| json.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let play = "5 pad south tap\n40 pad leftx 1\n60 pad rt 1\n";
+    let aimed = compact(run("arena", Some(&format!("{play}40 pad rightx -1\n")), "200"));
+    assert!(aimed.contains("\"aim\":[-1,0]"), "the aim follows the right stick, not the idle mouse:\n{aimed}");
+    let mouse_aimed = compact(run("arena", Some(play), "200"));
+    assert!(mouse_aimed.contains("\"wave\""), "the south button starts the game: {mouse_aimed}");
+    assert!(!mouse_aimed.contains("\"aim\":[-1,0]"), "without the right stick the mouse still aims");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The audio hash a run's `--report` carries.
 fn audio_hash(report: &Path) -> String {
     let json = std::fs::read_to_string(report).expect("a report");

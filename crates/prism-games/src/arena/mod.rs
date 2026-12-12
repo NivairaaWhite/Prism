@@ -456,6 +456,10 @@ struct PlayScene {
     flow: FlowField,
     player: Entity,
     aim: Vec2,
+    /// Aiming with the right stick rather than the mouse. Input state, not simulation state: it is rebuilt from
+    /// the same events on every replay, so it is not hashed.
+    pad_aim: bool,
+    last_mouse: Vec2,
     dash_dir: Vec2,
 
     hp: f32,
@@ -515,6 +519,8 @@ impl PlayScene {
             flow: FlowField::default(),
             player: NULL_ENTITY,
             aim: vec2(1.0, 0.0),
+            pad_aim: false,
+            last_mouse: Vec2::ZERO,
             dash_dir: vec2(1.0, 0.0),
             hp: 100.0,
             invuln: 0.0,
@@ -561,11 +567,14 @@ impl PlayScene {
         };
         let t = self.tune;
 
-        let want = vec2(e.input.axis("left", "right"), e.input.axis("up", "down")).normalized();
+        // Keys give a unit vector (exactly what `normalized()` always gave); a stick gives its own length up to 1.
+        let want = e.input.move_vector("left", "right", "up", "down");
 
         // Dash: a short burst in the move direction (or the aim direction when standing still).
         if self.dash_buffer > 0.0 && self.dash_cd <= 0.0 && self.dash_time <= 0.0 {
-            self.dash_dir = if want.length_sq() > 0.0 { want } else { self.aim };
+            // A dash always goes full speed: a barely tilted stick still dashes that way.
+            let heading = if want.length_sq() >= 0.998 { want } else { want.normalized() };
+            self.dash_dir = if want.length_sq() > 0.0 { heading } else { self.aim };
             self.dash_time = t.dash_time;
             self.dash_cd = t.dash_cooldown;
             self.invuln = maxf(self.invuln, t.dash_invuln);
@@ -587,7 +596,7 @@ impl PlayScene {
         }
 
         // Fire (hold the button).
-        if e.input.mouse_down(MouseButton::Left) && self.fire_cd <= 0.0 {
+        if (e.input.mouse_down(MouseButton::Left) || e.input.action_down("fire")) && self.fire_cd <= 0.0 {
             self.fire(e, pos);
             self.fire_cd = t.fire_interval / if self.rapid_t > 0.0 { 2.0 } else { 1.0 };
         }
@@ -631,10 +640,25 @@ impl PlayScene {
         if self.dead {
             return;
         }
-        let mouse_world = e.screen_to_world(e.input.mouse_pos());
-        let d = mouse_world - pos;
-        if d.length_sq() > 4.0 {
-            self.aim = d.normalized();
+        // The mouse aims until the right stick is used, and again as soon as the mouse moves or clicks. (A pad that
+        // never touches its stick keeps the mouse, so a key-and-mouse run behaves exactly as before.)
+        let stick = e.input.move_vector("aim_left", "aim_right", "aim_up", "aim_down");
+        let mouse = e.input.mouse_pos();
+        if stick.length_sq() > 0.09 {
+            self.pad_aim = true;
+        } else if mouse != self.last_mouse || e.input.mouse_pressed(MouseButton::Left) {
+            self.pad_aim = false;
+        }
+        self.last_mouse = mouse;
+        if self.pad_aim {
+            if stick.length_sq() > 0.09 {
+                self.aim = stick.normalized();
+            }
+        } else {
+            let d = e.screen_to_world(mouse) - pos;
+            if d.length_sq() > 4.0 {
+                self.aim = d.normalized();
+            }
         }
         let sheet = self.s.borrow().player_sheet.clone();
         let frame = player_frame_for(fm::atan2(self.aim.y, self.aim.x), sheet.columns);
@@ -644,7 +668,11 @@ impl PlayScene {
             spr.color = if blink { Color::new(1.0, 1.0, 1.0, 0.35) } else { Color::new(1.0, 1.0, 1.0, 1.0) };
         }
         // Look-ahead toward the cursor, measured on screen so it does not feed back into the camera.
-        let off = (e.input.mouse_pos() - e.camera.viewport * 0.5) * (0.22 / maxf(0.1, e.camera.zoom));
+        let off = if self.pad_aim {
+            stick * 150.0
+        } else {
+            (mouse - e.camera.viewport * 0.5) * (0.22 / maxf(0.1, e.camera.zoom))
+        };
         let len = off.length();
         let offset = if len > 150.0 { off * (150.0 / len) } else { off };
         if let Some(ct) = e.world.get_mut::<CameraTarget>(player) {
@@ -1586,7 +1614,7 @@ impl Scene for PlayScene {
         if autopilot && !e.paused {
             self.drive_bot(e); // a bot, like a player, does nothing while the game is paused
         }
-        if e.input.pressed(Key::P) && !self.dead {
+        if e.input.action_pressed("pause") && !self.dead {
             e.paused = !e.paused;
         }
         if e.input.action_pressed("dash") {
@@ -1790,7 +1818,7 @@ impl Scene for GameOverScene {
         let input = &e.input;
         let retry = self.t > 0.4
             && (input.action_pressed("confirm") || input.pressed(Key::R) || input.mouse_pressed(MouseButton::Left));
-        let to_title = input.pressed(Key::T);
+        let to_title = input.action_pressed("title");
         if !self.leaving && (retry || (autopilot && self.t > 1.0)) {
             self.leaving = true;
             e.set_scene(Box::new(PlayScene::new(self.s.clone())));

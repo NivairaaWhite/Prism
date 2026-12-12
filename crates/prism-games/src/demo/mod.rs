@@ -358,10 +358,10 @@ impl Scene for PlatformerScene {
         if self.autopilot {
             self.drive_autopilot(e);
         }
-        if e.input.pressed(Key::P) {
+        if e.input.action_pressed("pause") {
             e.paused = !e.paused;
         }
-        if e.input.pressed(Key::R) {
+        if e.input.action_pressed("restart") {
             e.paused = false;
             self.rebuild(e);
             return;

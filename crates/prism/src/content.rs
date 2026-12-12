@@ -37,8 +37,9 @@ use crate::components::*;
 use crate::diag::ParseError;
 use crate::ecs::{Entity, World};
 use crate::engine::Engine;
+use crate::gamepad::{PadAxis, PadButton, axis_hint, button_hint};
 use crate::image::Image;
-use crate::input::{Input, Key};
+use crate::input::{Input, Key, Source};
 use crate::textfmt::{Doc, Fields, Line, Pair, Tok, expect_words, one_of};
 use crate::types::{BlendMode, IRect, TextureId, Vec2, vec2};
 
@@ -197,7 +198,7 @@ pub struct Content {
     materials: Named<Material>,
     animators: Named<AnimatorDef>,
     scenes: BTreeMap<String, Vec<EntityDef>>,
-    inputmaps: BTreeMap<String, Vec<(String, Vec<Key>)>>,
+    inputmaps: BTreeMap<String, Vec<(String, Vec<Source>)>>,
     /// Where `load_file` reads from, and what hot reload polls.
     source: Option<Box<dyn AssetSource>>,
     hot: HotReload,
@@ -370,18 +371,17 @@ impl Content {
     }
 
     fn load_inputmap(&mut self, doc: &Doc) -> Result<(), ParseError> {
-        let mut actions: Vec<(Tok, Vec<Key>)> = Vec::new();
+        let mut actions: Vec<(Tok, Vec<Source>)> = Vec::new();
         for (head, body) in doc.blocks()? {
             let (name, words) = directive(head, body, "action", false)?;
             if words.is_empty() {
                 let message = format!("action '{}' has no keys", name.text);
-                return Err(name.error(message, "list its keys after the name, like `action jump space w up`"));
+                return Err(name.error(
+                    message,
+                    "list its keys after the name, like `action jump space w up` (gamepad: `pad:south`, `pad:leftx-`)",
+                ));
             }
-            let key = |t: &Tok| {
-                Key::from_name(&t.text)
-                    .ok_or_else(|| t.error(format!("'{}' is not a key name", t.text), Key::name_hint(&t.text)))
-            };
-            let keys = words.iter().map(key).collect::<Result<Vec<_>, _>>()?;
+            let keys = words.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
             if let Some((first, _)) = actions.iter().find(|(n, _)| n.text == name.text) {
                 let message = format!("action '{}' is already defined on line {}", name.text, first.line);
                 return Err(name.error(message, "list all its keys on one line"));
@@ -485,7 +485,7 @@ impl Content {
         let Some(actions) = self.inputmaps.get(name) else {
             return Err(unknown("input map", name, self.inputmaps.keys().map(String::as_str)));
         };
-        actions.iter().for_each(|(action, keys)| input.bind(action, keys));
+        actions.iter().for_each(|(action, sources)| input.bind_sources(action, sources));
         if !self.bound_inputs.iter().any(|n| n == name) {
             self.bound_inputs.push(name.to_owned()); // a reload of its file rebinds it
         }
@@ -694,6 +694,44 @@ fn reload_texture(e: &mut Engine, source: &dyn AssetSource, file: &str, id: Text
 
 fn reload_sound(e: &mut Engine, source: &dyn AssetSource, file: &str, sound: &str) -> Result<(), ParseError> {
     e.audio.add_wav(sound, file, &source.read(file)?).map(|_| ())
+}
+
+/// One word of an `action` line: a key (`space`) or a gamepad source (`pad:south`, `pad:leftx-`, `pad:rt`).
+fn source_of(t: &Tok) -> Result<Source, ParseError> {
+    let lower = t.text.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("pad:") else {
+        return Key::from_name(&t.text)
+            .map(Source::Key)
+            .ok_or_else(|| t.error(format!("'{}' is not a key name", t.text), Key::name_hint(&t.text)));
+    };
+    let (name, sign) = match rest.as_bytes().last() {
+        Some(b'-') => (&rest[..rest.len() - 1], Some(true)),
+        Some(b'+') => (&rest[..rest.len() - 1], Some(false)),
+        _ => (rest, None),
+    };
+    if sign.is_none()
+        && let Some(button) = PadButton::from_name(name)
+    {
+        return Ok(Source::Pad(button));
+    }
+    let Some(axis) = PadAxis::from_name(name) else {
+        let fix = match sign {
+            None => button_hint(name),
+            Some(_) => axis_hint(name),
+        };
+        return Err(t.error(format!("'{}' is not a gamepad button or axis", t.text), fix));
+    };
+    match (axis.stick(), sign) {
+        (Some(_), None) => Err(t.error(
+            format!("'{}' needs a direction", t.text),
+            format!("a stick goes two ways: write `pad:{0}-` for one and `pad:{0}+` for the other", axis.name()),
+        )),
+        (None, Some(true)) => Err(t.error(
+            format!("'{}' is a trigger and only goes one way", t.text),
+            format!("write `pad:{}` (a trigger has no negative side)", axis.name()),
+        )),
+        (_, sign) => Ok(Source::PadAxis { axis, negative: sign == Some(true) }),
+    }
 }
 
 fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a str>) -> ParseError {
@@ -1233,6 +1271,48 @@ animator hero columns=8 frame=16,24 origin=4,2
         let e = bad("action a x\n  extra\n");
         assert!(e.message.contains("takes no indented lines"), "{e}");
         assert!(bad("action\n").message.contains("needs a name"));
+    }
+
+    #[test]
+    fn input_maps_take_gamepad_buttons_sticks_and_triggers() {
+        use crate::gamepad::{PadAxis, PadButton};
+        let mut c = Content::new();
+        let text = "prism inputmap 1\naction jump space pad:south pad:A\naction left a pad:leftx- pad:dpadleft\n\
+                    action right d pad:leftx+ pad:DPadRight\naction fire pad:rt pad:rb\n";
+        c.load_str("game.inputmap", text).unwrap();
+        let mut i = Input::default();
+        c.bind_inputs(&mut i, "game").unwrap();
+        i.set_pad_button(0, PadButton::South, true);
+        assert!(i.action_down("jump") && i.action_pressed("jump"));
+        i.set_pad_axis(0, PadAxis::LeftX, -1.0);
+        assert!(i.action_down("left") && !i.action_down("right"));
+        assert!((i.axis("left", "right") + 1.0).abs() < 1e-6);
+        i.set_pad_axis(1, PadAxis::RightTrigger, 0.9);
+        assert!(i.action_down("fire"));
+        i.set_key(Key::D, true);
+        assert!(i.action_down("right"), "keys and pad sources of one action work together");
+
+        let bad = |word: &str| {
+            Content::new().load_str("k.inputmap", &format!("prism inputmap 1\naction a {word}\n")).unwrap_err()
+        };
+        let e = bad("pad:sout");
+        assert_eq!((e.line, e.column), (2, 10));
+        assert!(e.message.contains("'pad:sout' is not a gamepad button or axis"), "{e}");
+        assert!(e.fix.starts_with("did you mean 'south'?"), "{e}");
+        let e = bad("pad:leftxx-");
+        assert!(e.fix.contains("did you mean 'leftx'?"), "{e}");
+        let e = bad("pad:leftx");
+        assert!(
+            e.message.contains("needs a direction") && e.fix.contains("pad:leftx-") && e.fix.contains("pad:leftx+"),
+            "{e}"
+        );
+        let e = bad("pad:rt-");
+        assert!(e.message.contains("trigger") && e.fix.contains("pad:rt"), "{e}");
+        assert!(bad("pad:south+").message.contains("not a gamepad button or axis"), "a button has no direction");
+        assert!(bad("pad:").message.contains("'pad:'"));
+        // a plain word that is a pad name but not a key is still a key error
+        assert!(bad("south").message.contains("is not a key name"));
+        assert!(Content::new().load_str("k.inputmap", "prism inputmap 1\naction a pad:rt+ pad:lt\n").is_ok());
     }
 
     #[test]

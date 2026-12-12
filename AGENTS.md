@@ -43,7 +43,8 @@ bad map. Errors from the command line, input scripts and maps look like `file:li
 | `--frames N`, `--size WxH`, `--seed N` | length, resolution, RNG seed |
 | `--shot F PATH` | PNG of frame F (repeatable) |
 | `--press F KEY` | tap KEY at frame F (down for 3 frames); repeatable |
-| `--input FILE` | replay key events: one `FRAME KEY ACTION` per line, ACTION is `down`, `up` or `tap`; `#` starts a comment |
+| `--input FILE` | replay input: one event per line, `FRAME KEY ACTION` (ACTION is `down`, `up` or `tap`) or a gamepad line such as `FRAME pad south tap` / `FRAME pad leftx 0.5` (`docs/DATA_FORMATS.md`); `#` starts a comment |
+| `--audio-dump PATH` | headless: write everything the game plays to PATH as a WAV; the report always has an `audio` hash (`docs/AUDIO.md`) |
 | `--report PATH` | write the outcome of the run as JSON (also written when the command line itself was wrong) |
 | `--dump-state PATH` `--dump-at FRAME` | JSON snapshot of the world after FRAME's step (default: the last frame) |
 | `--state-trace PATH` | one state hash per frame; diff two traces to find the first frame two runs disagree |
