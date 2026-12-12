@@ -5,16 +5,29 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
 ## [Unreleased]
 
 **Removed**
+- `demo/art.rs` and `arena/art.rs` (the code that used to draw the games' pictures). The PNG files in `data/` are the
+  source of truth; small tests check their geometry instead.
 - The SIMD pixel kernels (`simd.rs`, SSE2/NEON). They missed the 1.3x speed gate (1.1 to 1.3x measured) and were the
   only `unsafe` outside `ecs.rs`. The rasteriser's scalar kernels are the only path again; output and all golden
   hashes are unchanged. Tests that compared SIMD with scalar are replaced by tests against a per-channel definition
   of `over`, alpha fill and additive fill.
 
 **Fixed**
+- Windows CI: `documented_formats_load` failed on a CRLF checkout (the doc test now reads line endings like the parser
+  does, and `.gitattributes` pins text files to LF), and `an_edit_on_disk_shows_up_in_under_a_second` failed when a
+  same-size edit landed inside one NTFS clock tick (hot reload now fingerprints the content while a file's timestamp is
+  too fresh to trust).
 - `pacing::tests::wait_really_waits_about_one_period` failed on Windows and macOS runners (it assumed the first
   `wait()` returns exactly on time). Replaced by tests of total wait time that hold under any timer jitter.
 
 **Added**
+- Audio, gamepad and touch (M6; `docs/AUDIO.md`, `docs/DATA_FORMATS.md`): `prism::audio` (deterministic software mixer,
+  WAV loader, buses, `Audio` bank, `NullSink`/`WavSink`, `--audio-dump`, an `audio` block in `--report`,
+  `Content::load_sound`), `prism::gamepad` and pad state in `Input` (4 pads, analog actions, `move_vector`), finger state
+  in `Input` (10 fingers, the first one plays the mouse), `prism::touch` (`TouchZone`, `TouchStick`), `FRAME pad ...` and
+  `FRAME touch ...` lines for `--input`, `pad:` tokens in `.inputmap`, winit touch events in the window backend. Both
+  games make sound and play on a pad; the arena plays by touch. Audio, pads and fingers are not in the state hash, and all
+  golden hashes are unchanged. Not included: a sound-card sink and a real controller reader (both need a dependency).
 - Data-driven content (M5): text formats for scenes, prefabs, animation clips, input maps and physics materials with located
   errors (`prism::textfmt`, `prism::content`; `docs/DATA_FORMATS.md`); loose files with hot reload; `include_bytes!`
   embedding and a checksummed `.pak` with the `prism_pack` tool (`prism::assets`, `prism::pak`); `templates/game` and

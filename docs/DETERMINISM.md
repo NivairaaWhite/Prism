@@ -60,6 +60,17 @@ feature on and off). **Not yet checked** (no such machine): Windows,
 macOS/Apple Silicon, ARM64, 32-bit targets. The CI workflow in `.github/workflows/ci.yml` runs the cross-platform
 per-frame trace comparison; it has been written but not executed.
 
+## What is outside the state hash
+
+Presentation does not enter the state hash, so none of it can desynchronise a run: `Sprite`, the frame (software
+renderer), the **audio mix** (`prism::audio` is deterministic too, and `--report` carries its own hash, but the sound a
+game plays is a consequence of the simulation, not part of it) and the **touch and gamepad plumbing** (`TouchStick` and
+`TouchZone` state, the emulated mouse). What a pad or finger *does* to the simulation arrives through input like keys do,
+so it is replayable: `--input` scripts carry key, `pad` and `touch` events, and a scripted run is as reproducible as an
+autopilot run. A scene that lets input-derived state steer the simulation (the arena's `pad_aim`, `mouse_moved`, `touch`)
+keeps it out of `on_hash` only because it is a pure function of the input history; anything not derived from input must
+be hashed (rule 4 below).
+
 ## Checklist for new simulation code
 
 1. Use `fm::` for trigonometry and `exp`; never `f32::sin` and friends. Use `minf/maxf/clampf`, not `f32::min/max/clamp`.
@@ -76,6 +87,7 @@ per-frame trace comparison; it has been written but not executed.
 | 2026-11-30 | Windows 11, rustc 1.100.1, x86_64-pc-windows-msvc | Reported by the project owner (not re-run here): `fmt` and `clippy -D warnings` clean, 213 tests passed including all five golden runs and the reference tests, real-window smoke test passed. |
 | 2026-12-02 | Linux x86-64 (2 vCPU Xeon sandbox), rustc 1.97.0 | `fmt` and `clippy -D warnings` clean (workspace and `prism --no-default-features`), 219 tests passed (2 ignored), all five goldens equal the C++ values. |
 | 2026-12-05 | Linux x86-64 (2 vCPU Xeon sandbox), rustc 1.97.0 | After M3 and M4: `fmt --check` clean, `clippy -D warnings` clean (workspace and `prism --no-default-features`), `cargo test --workspace`: 286 passed, 0 failed, 7 ignored (including doc-tests); `scripts/golden_release.sh` on the release binaries: all five goldens `ok`. |
+| 2026-12-12 | Linux x86-64 (2 vCPU Xeon sandbox), rustc 1.97.0 | After M6 (audio, gamepad, touch): `fmt --check` clean, `clippy -D warnings` clean (workspace, `prism --features window`), `cargo test --workspace --no-fail-fast`: 417 passed, 0 failed, 7 ignored (including doc-tests); `scripts/golden_release.sh` on the release binaries: all six `ok`. |
 | not run | macOS, Linux ARM64, Windows ARM64 | The CI matrix covers them; it has not executed yet (the repository has not been pushed). |
 
 The per-frame trace comparison across platforms (`cross-platform-traces` in CI) is the check that closes the gap; until it

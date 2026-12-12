@@ -1,5 +1,8 @@
 # Prism (Rust): status report
 
+> **This report is from 5 Dec 2026 (end of M4) and has not been rewritten since.** For the current state read
+> `docs/ROADMAP_STATUS.md` (one row per milestone) and the latest hand-off, `docs/HANDOFF_M6.md`.
+
 Written 2026-12-05 after working through the roadmap (`Prism_Rust_Roadmap_and_Owner_Prompt.pdf`) in order.
 "Verified" means I ran it in the Linux x86-64 sandbox (2 vCPU) and the command and result are recorded. Nothing has
 run on Windows, macOS, ARM, a real GPU, or GitHub Actions: I had none of those.

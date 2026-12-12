@@ -54,6 +54,13 @@ invulnerability) · P pause · Enter/click start and retry · T title (on the ga
 debug · Esc quit. Five enemy types (chasers, tanks, line-of-sight gunners, splitters, telegraphed
 chargers), four pickups, endless waves, combo scoring.
 
+**Gamepad** (both games; needs an input source, see "Not included"): left stick or D-pad moves, south button jumps (platformer)
+or confirms, right stick aims, right trigger / right bumper / west button fires, east button or left bumper dashes, Start
+pauses, Back restarts or returns to the title. **Touch** (arena): left half of the screen is a floating stick, a finger held
+on the right half aims there and fires, DASH and pause buttons on the right edge; a tap clicks menus. The keys, pad buttons
+and sticks are all data (`data/*/*.inputmap`), and scripts drive them headless (`--input`, `docs/DATA_FORMATS.md`).
+Sound: `docs/AUDIO.md`; `--audio-dump out.wav` writes what a headless run played.
+
 **Flags every game accepts** (`crates/prism/src/harness.rs`):
 
 | flag | meaning |
@@ -62,6 +69,8 @@ chargers), four pickups, endless waves, combo scoring.
 | `--autopilot` | a bot plays through the same `Input` a human uses |
 | `--shot F PATH` | save a PNG at frame F (repeatable; warns if F is never reached) |
 | `--press F KEY` | tap a key at frame F in headless mode, e.g. `--press 600 p` |
+| `--input FILE` | replay keys, gamepad and touch events, one per line (`FRAME KEY down`, `FRAME pad south tap`, `FRAME touch 1 tap 100 50`) |
+| `--audio-dump PATH` | headless: write everything the game played to PATH as a 48 kHz stereo WAV; the report always has an audio hash |
 | `--size WxH`, `--seed N` | resolution and RNG seed |
 | `--hash` | print the frame hash and the state hash |
 | `--verify-determinism` | run twice from scratch; exit 3 unless both runs match |
@@ -295,6 +304,7 @@ SDL2 window backend, the OpenGL/GLES backend, SDL_Renderer (see `docs/MIGRATION.
 
 ## Not included (yet)
 
-Audio, scripting, physics rotation / angular dynamics (sprites can rotate, colliders stay axis-aligned), sleeping
-bodies, data-driven scenes/prefabs and hot reload, scene serialisation, replay and rollback, gamepad/touch input,
+Sound from a sound card and real game controllers (the mixer, the gamepad and touch state, scripts and tests exist; the
+two last drivers need a dependency or `unsafe` and wait for your decision, `docs/HANDOFF_M6.md`), scripting, physics
+rotation / angular dynamics (sprites can rotate, colliders stay axis-aligned), scene serialisation, replay and rollback,
 GPU rendering, web/mobile builds, text beyond the built-in bitmap font, networking. See `docs/ROADMAP_STATUS.md`.
