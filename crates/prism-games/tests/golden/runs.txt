@@ -1,0 +1,14 @@
+# Golden state hashes: one headless game run per line.
+#   name | binary | arguments | expected state hash (16 hex digits)
+# The hash is Engine::state_hash() after the last frame, i.e. the whole simulation. It must be the same
+# on every compiler, OS and CPU, and it is the same value the original C++ Prism v0.4.1 produced for
+# these runs. After an *intentional* gameplay/physics change, re-record it and review the diff: an
+# unintended change here is a determinism bug, not a test to "fix".
+# @ROOT@ is replaced by the prism-games crate directory.
+demo_autopilot | prism_demo | --headless --autopilot --size 640x360 --frames 1500 --expect-coins 20 --verify-determinism | 3d79e177760c68ef
+demo_short_seed7 | prism_demo | --headless --autopilot --size 320x180 --frames 600 --seed 7 | 5675a4dffc522318
+arena_autopilot | prism_arena | --headless --autopilot --size 640x360 --frames 3600 --expect-wave 4 --expect-score 800 --verify-determinism | 40dfb11255855412
+arena_custom_map | prism_arena | --headless --autopilot --size 640x360 --frames 2400 --no-title --map @ROOT@/maps/crossroads.txt --expect-wave 3 | 38d01a1029b735d3
+arena_seed42 | prism_arena | --headless --autopilot --size 320x180 --frames 1800 --seed 42 | 59cb26d37e81d619
+# Recorded from the code-built prism_hello, then the scene moved to data/hello.scene: the hash did not change.
+hello_120 | prism_hello | --headless --size 320x180 --frames 120 | b573623de6899db3

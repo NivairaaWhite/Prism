@@ -1,0 +1,6 @@
+prism inputmap 1
+# Which keys do what. The game asks for "left", "right" and "jump"; any of the keys listed will do.
+
+action left a left
+action right d right
+action jump space w up

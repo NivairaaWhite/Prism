@@ -1,0 +1,9 @@
+prism clips 1
+animator player columns=8 frame=14,22
+  clip idle 0..1 fps=2
+  clip run  2..5 fps=12
+  clip jump 6 fps=1 loop=false
+  clip fall 7 fps=1 loop=false
+
+animator coin columns=6 frame=12,12
+  clip spin 0..5 fps=10

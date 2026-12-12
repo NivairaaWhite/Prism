@@ -1,0 +1,29 @@
+# Prism
+
+> Prism is a small, deterministic 2D game engine in Rust (Cargo workspace, Rust 1.88+, no system libraries). A game runs headless and bit-for-bit reproducibly, so it can be built, run, inspected and tested without a screen. Read AGENTS.md first: it has the build/test commands, the file map, the determinism rules, how to add a game and how to read a run report.
+
+## Start here
+
+- [AGENTS.md](AGENTS.md): commands, the edit-run-look loop (`--report`, `--shot`, `--dump-state`, `--input`), a complete game in one file, the rules and a do-not list
+- [README.md](README.md): what Prism is, controls, flags, how the pieces fit together
+
+## Contracts
+
+- [docs/DETERMINISM.md](docs/DETERMINISM.md): what makes runs reproducible, state hashing, golden hashes, checklist for new simulation code
+- [docs/PHYSICS.md](docs/PHYSICS.md): physics model, broadphase, sleeping bodies
+- [docs/RENDERING.md](docs/RENDERING.md): the sprite path and the software rasteriser
+- [docs/AUDIO.md](docs/AUDIO.md): the software mixer, sound files, `--audio-dump`, what is not included (sound-card output)
+- [docs/DATA_FORMATS.md](docs/DATA_FORMATS.md): every text format, including input maps with `pad:` sources and the `--input` lines for keys, gamepads and touch
+
+## Status
+
+- [docs/ROADMAP_STATUS.md](docs/ROADMAP_STATUS.md): what is done, what is not, what is UNVERIFIED
+- [docs/HANDOFF_M6.md](docs/HANDOFF_M6.md): the latest hand-off: what M6 delivered, what needs the owner
+- [STATUS_REPORT.md](STATUS_REPORT.md): plain-language report: what works, how much is finished, what is left, proposals
+- [CHANGELOG.md](CHANGELOG.md): changes by version
+
+## Optional
+
+- [docs/MIGRATION.md](docs/MIGRATION.md): how the Rust port relates to the C++ original
+- [crates/prism/src/harness.rs](crates/prism/src/harness.rs): the command line shared by every game
+- [crates/prism-games/tests/golden/runs.txt](crates/prism-games/tests/golden/runs.txt): golden hashes (never edit by hand to make a test pass)

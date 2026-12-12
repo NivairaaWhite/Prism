@@ -1,0 +1,29 @@
+M3.2 allocation-free core: benchmark A/B against the v0.5.0-baseline tag
+Machine: see bench/MACHINE_linux_sandbox.txt (2 shared vCPU, noisy: the SAME binary varies by 20-40 % between runs).
+
+One-shot gate (scripts/bench_gate.sh v0.5.0-baseline 5 5), baseline -> now:
+  physics_pile_1000    0.9063 -> 0.8455 ms/step   -6.7 %
+  physics_pile_3000    6.9165 -> 6.3820 ms/step   -7.7 %
+  engine_mixed_frame   0.3636 -> 0.3305 ms/frame  -9.1 %
+  flagged by the 5 % rule, none of them touched by M3.2 (ecs.rs and the hash code are unchanged):
+  ecs_iterate_1m +5.4 %, ecs_create_destroy_pair +23.9 %, state_hash_100k +9.7 %, render_sprites_5k_1920x1080 +9.4 %
+
+Interleaved re-run of the flagged rows (base, head, base, head ... 3 rounds, best of 7 each):
+  ecs_create_destroy_pair  base 65.9 / 39.6 / 61.1   head 55.7 / 36.8 / 60.3 ns/pair
+  state_hash_100k          base 8.05 / 9.46 / 8.95   head 8.27 / 8.57 / 7.81 ms
+  render_sprites_1920      base 1.86 / 1.80 / 2.01   head 1.85 / 1.83 / 2.21 ms/frame
+  ecs_iterate_1m           base 3.59 / 3.21 / 3.63   head 3.37 / 3.25 / 4.05 ns/entity
+Reading: head is inside the spread of the base binary on all four rows (base alone spans 39-66 ns on one row), so the
+one-shot flags are sandbox noise, not a regression. The roadmap's 5 % rule needs a quiet dedicated machine (tier L).
+
+Interleaved physics / engine rows (best of 7, 3 rounds):
+  physics_pile_1000  base 1.35 / 0.90 / 1.08   head 0.86 / 0.86 / 0.94 ms/step
+  physics_pile_3000  base 6.71 / 7.73 / 6.66   head 6.23 / 6.51 / 6.93 ms/step
+  engine_mixed       base 0.365 / 0.405 / 0.369 head 0.330 / 0.341 / 0.327 ms/frame
+
+M3.4 threaded broadphase (Physics::set_thread_count / Engine::set_thread_count; default 1 = inline)
+  physics_pile_3000      1 thread  6.31 / 6.41 / 6.34 ms/step
+  physics_pile_3000_2t   2 threads 6.01 / 5.93 / 6.04 ms/step   (about -6 % on this 2-vCPU box; the solver is still serial)
+  Determinism: tests/physics_threads.rs runs a 3000-body scene (boxes, circles, triggers, a 40000-px collider) for 120
+  steps and requires the state hash every 10 steps plus the event stream to equal the values the v0.5.0-baseline tag
+  produced for the same scene, at 1, 2 and 8 threads. (Hashes recorded by running the scene on the baseline tag.)

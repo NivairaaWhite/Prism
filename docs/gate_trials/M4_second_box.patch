@@ -1,0 +1,141 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 403986d..4d94f68 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,7 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
+   `AGENTS.md` and `llms.txt`. New modules `diag`, `json`, `script`, `dump`. Errors from the command line, input
+   scripts and arena maps say file, line, column and how to fix; unknown options suggest the closest one.
+   Documentation examples are doc-tests. `prism_hello` has the same command line as the games.
++- `prism_hello` has a second box: a dynamic body that falls onto the ground, can be pushed and can be stood on.
+ - Allocation-free steady state (M3): zero heap allocations per frame in hello, demo and arena at one render thread;
+   flat reusable broadphase grid; broadphase search on the job system (hashes equal at 1, 2 and 8 threads);
+   opt-in `PhysicsConfig::sleeping` (off by default, own goldens); `Engine::set_thread_count`.
+diff --git a/crates/prism-games/src/bin/prism_hello.rs b/crates/prism-games/src/bin/prism_hello.rs
+index 21ef66c..489a243 100644
+--- a/crates/prism-games/src/bin/prism_hello.rs
++++ b/crates/prism-games/src/bin/prism_hello.rs
+@@ -1,4 +1,4 @@
+-//! The smallest useful Prism program: a controllable box on the ground.
++//! The smallest useful Prism program: a controllable box on the ground, and a second box to push or jump onto.
+ //!
+ //! Run it with `cargo run -p prism-games --bin prism_hello`. Move with A/D or the arrow keys, jump
+ //! with Space/W/Up. It has the same command line as the other games (`--help` lists it), so
+diff --git a/crates/prism-games/src/hello.rs b/crates/prism-games/src/hello.rs
+index cb7ed6c..3c49319 100644
+--- a/crates/prism-games/src/hello.rs
++++ b/crates/prism-games/src/hello.rs
+@@ -1,5 +1,6 @@
+-//! The scene of the smallest useful Prism program: a controllable box on the ground. The `prism_hello` binary
+-//! runs it; it lives in the library so tests (the allocation counter) can run the same scene.
++//! The scene of the smallest useful Prism program: a controllable box on the ground, and a second box it can push
++//! around or jump onto. The `prism_hello` binary runs it; it lives in the library so tests (the allocation counter)
++//! can run the same scene.
+ 
+ use prism::harness::{CommonOptions, Game};
+ use prism::prelude::*;
+@@ -22,11 +23,13 @@ impl Game for HelloGame {
+ 
+ pub struct Hello {
+     pub player: Entity,
++    /// The second box: a dynamic body the player can push along the ground and jump onto.
++    pub block: Entity,
+ }
+ 
+ impl Hello {
+     pub fn new() -> Self {
+-        Hello { player: NULL_ENTITY }
++        Hello { player: NULL_ENTITY, block: NULL_ENTITY }
+     }
+ }
+ 
+@@ -41,6 +44,9 @@ impl Scene for Hello {
+         e.spawn_static_rect(vec2(0.0, 200.0), vec2(2000.0, 80.0), Color::from_hex(0x3A5A40), 0);
+         self.player = e.spawn_dynamic_rect(vec2(0.0, -100.0), vec2(40.0, 40.0), Color::from_hex(0xFFB703), 1.0);
+         e.world.insert(self.player, CameraTarget::default());
++        // A second box to the right of the player: it starts a little above the ground (top edge y = 160), falls
++        // onto it and then waits to be pushed.
++        self.block = e.spawn_dynamic_rect(vec2(160.0, 100.0), vec2(40.0, 40.0), Color::from_hex(0xE63946), 1.0);
+         e.input.bind("left", &[Key::A, Key::Left]);
+         e.input.bind("right", &[Key::D, Key::Right]);
+         e.input.bind("jump", &[Key::Space, Key::W, Key::Up]);
+@@ -62,3 +68,55 @@ impl Scene for Hello {
+         e.renderer.draw_text("HELLO PRISM", vec2(16.0, 16.0), Color::WHITE, 3.0);
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn engine() -> Engine {
++        let mut e = Engine::new(EngineConfig { backend: Backend::Software, ..EngineConfig::default() }).unwrap();
++        e.set_scene(Box::new(Hello::new()));
++        e
++    }
++
++    fn block(e: &Engine) -> Entity {
++        e.scene::<Hello>().expect("the scene is installed").block
++    }
++
++    fn x_of(e: &Engine, who: Entity) -> f32 {
++        e.world.get::<Transform>(who).expect("has a Transform").position.x
++    }
++
++    #[test]
++    fn the_second_box_falls_onto_the_ground_and_rests_there() {
++        let mut e = engine();
++        e.step(0.0);
++        let b = block(&e);
++        let start_y = e.world.get::<Transform>(b).unwrap().position.y;
++        for _ in 0..120 {
++            e.step(0.0);
++        }
++        let t = e.world.get::<Transform>(b).unwrap();
++        assert!(t.position.y > start_y, "it fell: {} -> {}", start_y, t.position.y);
++        assert_eq!(t.position.x, 160.0, "nothing pushed it sideways");
++        let body = e.world.get::<RigidBody>(b).unwrap();
++        assert!(body.on_ground, "it came to rest on the ground");
++        assert_eq!(e.world.get::<Velocity>(b).unwrap().linear, Vec2::ZERO);
++    }
++
++    #[test]
++    fn walking_into_the_second_box_pushes_it() {
++        let mut e = engine();
++        e.set_input_script(vec![
++            ScriptedKey { frame: 30, key: Key::D, down: true },
++            ScriptedKey { frame: 120, key: Key::D, down: false },
++        ]);
++        for _ in 0..400 {
++            e.step(0.0);
++        }
++        let (player, b) = (e.scene::<Hello>().unwrap().player, block(&e));
++        assert!(x_of(&e, b) > 400.0, "the box was shoved along, now at x = {}", x_of(&e, b));
++        assert!(x_of(&e, player) < x_of(&e, b), "the player did not pass through it");
++        assert_eq!(e.world.get::<Velocity>(b).unwrap().linear, Vec2::ZERO, "friction stopped it");
++    }
++}
+diff --git a/crates/prism-games/src/lib.rs b/crates/prism-games/src/lib.rs
+index 9bb9612..32369cd 100644
+--- a/crates/prism-games/src/lib.rs
++++ b/crates/prism-games/src/lib.rs
+@@ -1,6 +1,6 @@
+ //! The Prism example games as a library, so tests and tools can run the very same scenes the executables run.
+ //!
+-//! * [`hello`]: the smallest scene, a box on the ground
++//! * [`hello`]: the smallest scene, two boxes on the ground
+ //! * [`demo`]: the platformer
+ //! * [`arena`]: the top-down survival shooter
+ //!
+diff --git a/crates/prism-games/tests/agent_tools.rs b/crates/prism-games/tests/agent_tools.rs
+index 3071fde..5333e10 100644
+--- a/crates/prism-games/tests/agent_tools.rs
++++ b/crates/prism-games/tests/agent_tools.rs
+@@ -443,7 +443,7 @@ fn hello_has_the_same_command_line_as_the_games() {
+     assert!(json.contains("\"game\": \"prism_hello\"") && json.contains("\"deterministic\": true"), "{json}");
+     let world = std::fs::read_to_string(&dump).unwrap();
+     assert_eq!(validate(&world), Ok(()), "{world}");
+-    assert!(world.contains("\"CameraTarget\"") && world.contains("\"entity_count\": 2"), "{world}");
++    assert!(world.contains("\"CameraTarget\"") && world.contains("\"entity_count\": 3"), "{world}");
+ 
+     let bad = Command::new(env!("CARGO_BIN_EXE_prism_hello")).arg("--frmes").output().unwrap();
+     assert_eq!(bad.status.code(), Some(64));

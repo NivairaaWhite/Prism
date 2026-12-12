@@ -1,0 +1,10 @@
+prism scene 1
+# Where things start. x goes right, y goes DOWN, and (0,0) is the middle of the first screen.
+
+spawn ground name=ground at=0,200
+spawn platform at=-150,100
+spawn platform at=150,20
+spawn player name=player at=0,100
+spawn coin at=-150,60
+spawn coin at=150,-20
+spawn coin at=300,140

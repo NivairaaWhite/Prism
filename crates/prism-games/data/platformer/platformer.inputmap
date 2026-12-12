@@ -1,0 +1,8 @@
+prism inputmap 1
+# Keys, then the gamepad (pad:NAME is a button, pad:NAME- / pad:NAME+ one direction of a stick)
+action left  a left  pad:leftx- pad:dpadleft
+action right d right pad:leftx+ pad:dpadright
+action jump  space w up pad:south
+action down  s down pad:lefty+ pad:dpaddown
+action pause p pad:start
+action restart r pad:back

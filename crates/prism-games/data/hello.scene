@@ -1,0 +1,5 @@
+prism scene 1
+# Hello Prism: a controllable box on the ground. The looks are in hello.prefab, the keys in hello.inputmap.
+
+spawn ground name=ground at=0,200
+spawn player name=player at=0,-100

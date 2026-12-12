@@ -1,0 +1,5 @@
+prism scene 1
+# Added after the level's tiles and the things its letters stand for. (The player is made by the game from the `P` in
+# level.txt, so the start position is part of the level.)
+
+spawn ferry at=1216,652

@@ -1,0 +1,159 @@
+# Prism CI. Every job runs the full test suite, which includes the golden *simulation state hashes*
+# (crates/prism-games/tests/golden/runs.txt). The same hashes must come out of every OS and CPU architecture
+# below: that is the determinism contract, checked. Written but not yet executed.
+name: ci
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p prism --all-targets --no-default-features -- -D warnings
+
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64,   os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }   # compilers may fuse multiply-adds here; Rust must not
+          - { name: macos-arm64, os: macos-15 }
+          - { name: windows-x64, os: windows-2022 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # --no-fail-fast: without it the first failing test binary stops the run, and every binary after it (here, on one
+      # OS) goes unrun, so a failure is reported one layer at a time.
+      - name: Test (unit, reference and golden-hash tests)
+        run: cargo test --workspace --no-fail-fast
+      - name: Test the headless-only engine
+        run: cargo test -p prism --no-default-features
+      - name: Save determinism trace
+        shell: bash
+        run: |
+          cargo build --release -p prism-games --bin prism_arena
+          EXE=target/release/prism_arena; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
+          "$EXE" --headless --autopilot --size 320x180 --frames 1800 --seed 42 --state-trace trace-${{ matrix.name }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trace-${{ matrix.name }}
+          path: trace-${{ matrix.name }}.txt
+
+  window-smoke:
+    name: window backend (Xvfb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-x11-0
+      - run: xvfb-run -a cargo test -p prism --test window_smoke -- --ignored
+
+  msrv:
+    name: MSRV 1.88
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets
+      - run: cargo check --manifest-path templates/game/Cargo.toml --all-targets
+
+  # templates/game is a project of its own (docs/FIRST_GAME.md copies it), so the workspace jobs do not build it.
+  template:
+    name: template (templates/game)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "templates/game" }
+      - run: cargo fmt --manifest-path templates/game/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path templates/game/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path templates/game/Cargo.toml
+
+  cross-platform-traces:
+    name: per-frame state hashes agree across platforms
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: traces, pattern: trace-*, merge-multiple: true }
+      - name: Compare
+        run: |
+          cd traces && ls
+          first=$(ls trace-*.txt | head -1)
+          for f in trace-*.txt; do
+            cmp "$first" "$f" || { echo "::error::$f differs from $first (first differing frame below)"; diff "$first" "$f" | head -5; exit 1; }
+          done
+          echo "all $(ls trace-*.txt | wc -l) platforms produced identical per-frame state hashes"
+
+  benchmark:
+    name: benchmarks (trend only on shared runners)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # A fixed baseline file cannot be compared across different machines, so CI records the numbers as an
+      # artifact (trend over time). To gate a change, build the base commit and this one on the SAME machine and run
+      #   prism_bench --write base.txt     then     prism_bench --baseline base.txt --threshold 5
+      - run: cargo run --release -p prism-games --bin prism_bench -- --repeat 3 --write bench-results.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: bench-results, path: bench-results.txt }
+
+  # Roadmap target: default-feature executables of 2 MB or less. Checked on the Windows runner, the platform
+  # the target is about (an ELF binary carries its symbols and is not comparable). Linux sizes are only reported.
+  size:
+    name: executable size (<= 2 MB on Windows)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (same flags as the shipping build; RUSTFLAGS replaces .cargo/config.toml flags, so repeat crt-static)
+        run: cargo build --release --locked
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - name: Check sizes
+        shell: pwsh
+        run: |
+          $max = 2MB
+          $bad = 0
+          foreach ($n in 'prism_hello', 'prism_bench', 'prism_demo', 'prism_arena') {
+            $s = (Get-Item "target/release/$n.exe").Length
+            "{0,-12} {1,9:N0} bytes" -f $n, $s
+            if ($s -gt $max) { Write-Host "::error::$n is $s bytes, over the 2 MB ($max) limit"; $bad = 1 }
+          }
+          exit $bad
+
+  # Benchmark regression gate. Both sides are built and run on the SAME runner (a stored baseline from another
+  # machine is meaningless). Shared runners are noisy (20 to 40 % between runs of the same binary), so the gate here
+  # is 25 %: it catches gross regressions only. The roadmap's 5 % rule is enforced locally on a quiet machine with
+  #   scripts/bench_gate.sh <base-ref> 5 5
+  bench-gate:
+    name: benchmark regression gate (25 % on shared runners)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/bench_gate.sh "origin/${{ github.base_ref }}" 25 5

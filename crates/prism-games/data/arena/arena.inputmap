@@ -1,0 +1,16 @@
+prism inputmap 1
+# Keys, then the gamepad (pad:NAME is a button, pad:NAME- / pad:NAME+ one direction of a stick, pad:lt / pad:rt a trigger)
+action left    a left   pad:leftx- pad:dpadleft
+action right   d right  pad:leftx+ pad:dpadright
+action up      w up     pad:lefty- pad:dpadup
+action down    s down   pad:lefty+ pad:dpaddown
+action dash    space lshift pad:east pad:lb
+action confirm enter space pad:south pad:start
+# The mouse aims and fires; on a pad the right stick aims and a trigger, bumper or west button fires.
+action fire    pad:rt pad:rb pad:west
+action aim_left  pad:rightx-
+action aim_right pad:rightx+
+action aim_up    pad:righty-
+action aim_down  pad:righty+
+action pause   p pad:start
+action title   t pad:back
