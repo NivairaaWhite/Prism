@@ -1066,6 +1066,41 @@ mod tests {
         assert!(e.input.down(Key::A));
     }
 
+    #[test]
+    fn scripted_fingers_arrive_on_their_frame_and_the_first_one_is_the_mouse() {
+        use crate::input::{MouseButton, TouchPhase};
+        let mut e = engine();
+        e.set_scene(Box::new(CountScene::default()));
+        let at = |frame, id, phase, x: f32, y: f32| ScriptedInput {
+            frame,
+            event: InputEvent::Touch { id, phase, pos: vec2(x, y) },
+        };
+        e.set_input_events(vec![
+            at(3, 9, TouchPhase::Move, 80.0, 40.0),
+            at(2, 9, TouchPhase::Down, 50.0, 40.0),
+            at(5, 9, TouchPhase::Up, 80.0, 40.0),
+        ]);
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            e.step(0.0);
+            let i = &e.input;
+            let t = i.touch(9);
+            seen.push((t.map(|t| (t.started, t.ended)), i.mouse_down(MouseButton::Left), i.mouse_pos().x as i32));
+        }
+        assert_eq!(
+            seen,
+            [
+                (None, false, 0),
+                (None, false, 0),
+                (Some((true, false)), true, 50), // frame 2: lands, and the mouse button goes down with it
+                (Some((false, false)), true, 80), // frame 3: moves, the pointer follows
+                (Some((false, false)), true, 80),
+                (Some((false, true)), false, 80), // frame 5: lifts, readable for this frame only
+                (None, false, 80),
+            ]
+        );
+    }
+
     fn beep(e: &mut Engine) -> crate::audio::SoundId {
         let s = crate::audio::Sound::from_pcm16(crate::audio::OUT_RATE, 1, vec![8000; 48_000 * 10]).unwrap();
         e.audio.add("beep", s)

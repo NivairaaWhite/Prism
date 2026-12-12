@@ -551,6 +551,85 @@ fn a_scripted_gamepad_plays_the_platformer_and_the_arena() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The numbers of the first `"key": [x, y]` after `anchor` in a whitespace-free dump.
+fn pair_after(json: &str, anchor: &str, key: &str) -> (f32, f32) {
+    let from = json.find(anchor).unwrap_or_else(|| panic!("no {anchor} in:\n{json}"));
+    let tail = &json[from..];
+    let at = tail.find(key).unwrap_or_else(|| panic!("no {key} after {anchor}")) + key.len();
+    let inner = tail[at..].split(']').next().unwrap();
+    let (x, y) = inner.split_once(',').unwrap();
+    (x.parse().unwrap(), y.parse().unwrap())
+}
+
+/// Fingers play the arena through the same input a pad or the keys use: a thumb on the left half steers, one on the
+/// right half aims and fires, the buttons dash and pause, and a tap starts the game like a click.
+#[test]
+fn a_scripted_touch_plays_the_arena() {
+    let dir = scratch("touch_runs");
+    let run = |name: &str, script: &str| -> (String, u64) {
+        let (input, world, report) = (
+            dir.join(format!("{name}.txt")),
+            dir.join(format!("{name}.json")),
+            dir.join(format!("{name}-report.json")),
+        );
+        std::fs::write(&input, script).unwrap();
+        let out = arena(&[
+            "--headless",
+            "--size",
+            "320x180",
+            "--frames",
+            "240",
+            "--seed",
+            "5",
+            "--input",
+            s(&input),
+            "--dump-state",
+            s(&world),
+            "--report",
+            s(&report),
+        ]);
+        assert!(out.status.success(), "{name}: {}", text(&out.stderr));
+        let json: String = std::fs::read_to_string(&world).unwrap().chars().filter(|c| !c.is_whitespace()).collect();
+        let report = std::fs::read_to_string(&report).unwrap();
+        let tail = report.split("\"voices_started\": ").nth(1).expect("voices in the report");
+        let voices = tail.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        (json, voices)
+    };
+    let start = "5 touch 1 tap 160 90\n"; // a tap on the title screen is a click: the game starts
+    let (idle, idle_voices) = run("idle", start);
+    assert!(idle.contains("\"wave\":"), "the tap starts the game:\n{idle}");
+    assert!(idle.contains("\"paused\":false"), "{idle}");
+
+    // the left thumb steers: it drags right, the player goes right
+    let steer = format!("{start}40 touch 2 down 40 120\n44 touch 2 move 120 120\n");
+    let (steered, _) = run("steered", &steer);
+    let (idle_at, steered_at) = (
+        pair_after(&idle, "\"name\":\"Player\"", "\"position\":["),
+        pair_after(&steered, "\"name\":\"Player\"", "\"position\":["),
+    );
+    assert!(steered_at.0 > idle_at.0 + 50.0, "steered {steered_at:?} vs idle {idle_at:?}");
+    assert_eq!(steered, run("steered-again", &steer).0, "a touch run is as reproducible as any other");
+
+    // the right thumb aims where it is and fires while it is down
+    let (aimed, aimed_voices) = run("aimed", &format!("{start}60 touch 3 down 230 30\n"));
+    let (ax, ay) = pair_after(&aimed, "\"name\":\"arenaplay\"", "\"aim\":[");
+    assert!(ax > 0.3 && ay < -0.3, "toward the finger, up and right of the player: ({ax}, {ay})");
+    assert!(aimed_voices > idle_voices, "holding the aim finger fires: {aimed_voices} voices vs {idle_voices}");
+    // lifting it keeps the aim: the stale emulated mouse does not take over
+    let (lifted, _) = run("lifted", &format!("{start}60 touch 3 down 230 30\n100 touch 3 up\n"));
+    let (lx, ly) = pair_after(&lifted, "\"name\":\"arenaplay\"", "\"aim\":[");
+    assert!(lx > 0.3 && ly < -0.3, "({lx}, {ly})");
+
+    // the buttons: DASH (bottom right) makes the dash sound, PAUSE (right edge) freezes and unfreezes the game
+    let (_, dash_voices) = run("dash", &format!("{start}60 touch 4 tap 276 136\n"));
+    assert!(dash_voices > idle_voices, "the dash button dashes: {dash_voices} vs {idle_voices}");
+    let (paused, _) = run("paused", &format!("{start}60 touch 5 tap 297 50\n"));
+    assert!(paused.contains("\"paused\":true"), "{paused}");
+    let (resumed, _) = run("resumed", &format!("{start}60 touch 5 tap 297 50\n100 touch 5 tap 297 50\n"));
+    assert!(resumed.contains("\"paused\":false"), "{resumed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The audio hash a run's `--report` carries.
 fn audio_hash(report: &Path) -> String {
     let json = std::fs::read_to_string(report).expect("a report");

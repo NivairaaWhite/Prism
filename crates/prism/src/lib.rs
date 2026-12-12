@@ -39,6 +39,7 @@ pub mod software_renderer;
 pub mod stats;
 pub mod textfmt;
 pub mod tilemap;
+pub mod touch;
 pub mod types;
 pub mod ui;
 #[cfg(feature = "window")]
@@ -61,7 +62,7 @@ pub mod prelude {
     pub use crate::image::{Image, rgba};
     pub use crate::impl_dump;
     pub use crate::impl_load;
-    pub use crate::input::{Input, InputEvent, Key, MouseButton, Source};
+    pub use crate::input::{Input, InputEvent, Key, MAX_TOUCHES, MouseButton, Source, Touch, TouchPhase};
     pub use crate::json::JsonWriter;
     pub use crate::particles::{ParticleBurst, ParticleSystem};
     pub use crate::physics::{
@@ -70,6 +71,7 @@ pub mod prelude {
     };
     pub use crate::renderer::{Backend, RenderStats, Renderer, SpriteInstance};
     pub use crate::tilemap::{TileDef, Tilemap};
+    pub use crate::touch::{TouchStick, TouchZone};
     pub use crate::types::*;
     pub use crate::ui::{Ui, UiStyle};
 }

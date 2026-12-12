@@ -14,6 +14,12 @@
 //! 60  pad leftx 0
 //! 70  pad1 rt 1
 //! 90  pad disconnect     # unplugging releases everything the pad held
+//!
+//! # touch: FRAME touch ID ACTION [X Y]   (ID is any whole number that names the finger; X Y are screen pixels)
+//! 40  touch 1 down 100 200
+//! 45  touch 1 move 140 200
+//! 50  touch 1 up           # lifts where it was; `up X Y` lifts somewhere else, `cancel` is a taken-away finger
+//! 60  touch 2 tap 320 180  # down, then up 3 frames later at the same place
 //! ```
 //!
 //! `tap` is exactly what `--press FRAME KEY` does (down, then up [`TAP_FRAMES`] frames later), so a script made of
@@ -23,7 +29,8 @@
 use crate::diag::{ParseError, column_of, did_you_mean};
 use crate::engine::{ScriptedInput, ScriptedKey};
 use crate::gamepad::{MAX_PADS, PAD_AXIS_NAMES, PAD_BUTTON_NAMES, PadAxis, PadButton};
-use crate::input::{InputEvent, Key};
+use crate::input::{InputEvent, Key, MAX_TOUCHES, TouchPhase};
+use crate::types::Vec2;
 
 /// How many frames a tapped key stays down.
 pub const TAP_FRAMES: u64 = 3;
@@ -66,6 +73,8 @@ pub fn parse(file: &str, text: &str) -> Result<Vec<ScriptedInput>, ParseError> {
     let mut events: Vec<ScriptedInput> = Vec::new();
     // what went down or up, and on which line; checked in frame order afterwards
     let mut timeline: Timeline = Vec::new();
+    // the touch events, whose positions are settled in frame order once the whole file is read
+    let mut fingers: Vec<Finger> = Vec::new();
 
     for (idx, raw) in text.lines().enumerate() {
         let line_no = idx + 1;
@@ -77,6 +86,10 @@ pub fn parse(file: &str, text: &str) -> Result<Vec<ScriptedInput>, ParseError> {
         let at = Line { file, number: line_no, raw };
         if tokens.get(1).is_some_and(|t| is_pad_word(t.1)) {
             pad_line(&at, code, &tokens, &mut events, &mut timeline)?;
+            continue;
+        }
+        if tokens.get(1).is_some_and(|t| t.1.eq_ignore_ascii_case("touch")) {
+            touch_line(&at, code, &tokens, &mut events, &mut fingers)?;
             continue;
         }
         let col = |byte: usize| column_of(raw, byte);
@@ -94,7 +107,8 @@ pub fn parse(file: &str, text: &str) -> Result<Vec<ScriptedInput>, ParseError> {
                 line_no,
                 col(at),
                 what,
-                "write one event per line, for example `5 space tap`, `10 right down` or `20 pad south tap`",
+                "write one event per line, for example `5 space tap`, `10 right down`, `20 pad south tap` or \
+                 `30 touch 1 tap 100 50`",
             ));
         }
         let frame = frame_of(&at, tokens[0])?;
@@ -124,6 +138,7 @@ pub fn parse(file: &str, text: &str) -> Result<Vec<ScriptedInput>, ParseError> {
     }
 
     check_holds(file, timeline)?;
+    settle_fingers(file, &mut events, fingers)?;
     Ok(events)
 }
 
@@ -265,6 +280,154 @@ fn pad_line(
                 "leftx lefty rightx righty lt rt"
             ),
         ));
+    }
+    Ok(())
+}
+
+/// A touch event of a script whose place in `events` is known but whose position may still be open.
+struct Finger {
+    /// Index into the parsed events.
+    at: usize,
+    frame: u64,
+    line: usize,
+    id: u64,
+    phase: TouchPhase,
+    /// `None` for an `up` or `cancel` that says nothing: the finger lifts where it was.
+    pos: Option<Vec2>,
+}
+
+/// The farthest a script may put a finger from the corner of the screen, in pixels: far beyond any screen, but
+/// close enough to catch a misplaced decimal point.
+const MAX_COORD: f32 = 100_000.0;
+
+/// A touch line: `FRAME touch ID down|move X Y`, `FRAME touch ID tap X Y`, `FRAME touch ID up|cancel [X Y]`.
+fn touch_line(
+    at: &Line,
+    code: &str,
+    tokens: &[(usize, &str)],
+    events: &mut Vec<ScriptedInput>,
+    fingers: &mut Vec<Finger>,
+) -> Result<(), ParseError> {
+    let frame = frame_of(at, tokens[0])?;
+    let shape = "write `FRAME touch 1 down 100 200`, `FRAME touch 1 move 140 200`, `FRAME touch 1 up` or \
+                 `FRAME touch 1 tap 100 200`";
+    let short = |n: usize, what: &str| {
+        let (byte, found) = if tokens.len() < n {
+            (code.trim_end().len(), format!("found {}", tokens.len()))
+        } else {
+            (tokens[n].0, format!("found {} (extra '{}')", tokens.len(), tokens[n].1))
+        };
+        at.error(byte, format!("expected {n} fields ({what}), {found}"), shape)
+    };
+    let Some(&(id_at, id_text)) = tokens.get(2) else { return Err(short(4, "FRAME touch ID ACTION [X Y]")) };
+    let Ok(id) = id_text.parse::<u64>() else {
+        return Err(at.error(
+            id_at,
+            format!("'{id_text}' is not a finger id"),
+            "the third field names the finger with a whole number, the same on every line about that finger",
+        ));
+    };
+    let Some(&(action_at, action_text)) = tokens.get(3) else { return Err(short(4, "FRAME touch ID ACTION [X Y]")) };
+    let action = action_text.to_ascii_lowercase();
+    let lifts = action == "up" || action == "cancel";
+    if !lifts && !matches!(action.as_str(), "down" | "move" | "tap") {
+        let names = ["down", "move", "up", "cancel", "tap"];
+        let hint = did_you_mean(action_text, names).map_or(String::new(), |s| format!("did you mean '{s}'? "));
+        return Err(at.error(
+            action_at,
+            format!("'{action_text}' is not a touch action"),
+            format!("{hint}the fourth field is `down`, `move`, `up`, `cancel` or `tap`"),
+        ));
+    }
+    let pos = if lifts && tokens.len() == 4 {
+        None
+    } else if tokens.len() == 6 {
+        let coord = |(byte, text): (usize, &str)| -> Result<f32, ParseError> {
+            match text.parse::<f32>() {
+                Ok(v) if v.is_finite() && v.abs() <= MAX_COORD => Ok(v),
+                Ok(_) => Err(at.error(
+                    byte,
+                    format!("{text} is not a place on a screen"),
+                    format!("use pixel coordinates between -{MAX_COORD} and {MAX_COORD} (0 0 is the top left corner)"),
+                )),
+                Err(_) => Err(at.error(
+                    byte,
+                    format!("'{text}' is not a number"),
+                    "the last two fields are the finger's position in screen pixels, for example `100 200`",
+                )),
+            }
+        };
+        Some(Vec2::new(coord(tokens[4])?, coord(tokens[5])?))
+    } else if lifts {
+        return Err(short(6, "FRAME touch ID up [X Y]"));
+    } else {
+        return Err(short(6, "FRAME touch ID ACTION X Y"));
+    };
+
+    let mut push = |phase: TouchPhase, frame: u64| {
+        fingers.push(Finger { at: events.len(), frame, line: at.number, id, phase, pos });
+        events.push(ScriptedInput { frame, event: InputEvent::Touch { id, phase, pos: pos.unwrap_or(Vec2::ZERO) } });
+    };
+    match action.as_str() {
+        "down" => push(TouchPhase::Down, frame),
+        "move" => push(TouchPhase::Move, frame),
+        "up" => push(TouchPhase::Up, frame),
+        "cancel" => push(TouchPhase::Cancel, frame),
+        _ => {
+            push(TouchPhase::Down, frame);
+            push(TouchPhase::Up, frame + TAP_FRAMES);
+        }
+    }
+    Ok(())
+}
+
+/// Checks the fingers in frame order (down once, move and lift only while down, at most [`MAX_TOUCHES`] at once) and
+/// gives every lift without a position the place its finger was last at.
+fn settle_fingers(file: &str, events: &mut [ScriptedInput], mut fingers: Vec<Finger>) -> Result<(), ParseError> {
+    fingers.sort_by_key(|f| f.frame); // stable: same-frame lines keep their order
+    // the fingers that are down: id, line it went down on, where it is
+    let mut down: Vec<(u64, usize, Vec2)> = Vec::new();
+    for f in &fingers {
+        let held = down.iter().position(|d| d.0 == f.id);
+        let fail = |message: String, fix: String| Err(ParseError::new(file, f.line, 0, message, fix));
+        let place = match (f.phase, held) {
+            (TouchPhase::Down, Some(i)) => {
+                return fail(
+                    format!("touch {} goes down at frame {} but is still down from line {}", f.id, f.frame, down[i].1),
+                    format!(
+                        "lift it first with `{} touch {} up`, or use another id (a `tap` lasts {TAP_FRAMES} frames)",
+                        f.frame, f.id
+                    ),
+                );
+            }
+            (TouchPhase::Down, None) => {
+                if down.len() >= MAX_TOUCHES {
+                    return fail(
+                        format!("more than {MAX_TOUCHES} fingers are down at frame {}", f.frame),
+                        format!("the engine tracks {MAX_TOUCHES} fingers at once; lift one before this line"),
+                    );
+                }
+                let place = f.pos.unwrap_or(Vec2::ZERO);
+                down.push((f.id, f.line, place));
+                place
+            }
+            (_, None) => {
+                let what = if f.phase == TouchPhase::Move { "moves" } else { "lifts" };
+                return fail(
+                    format!("touch {} {what} at frame {} but is not down", f.id, f.frame),
+                    format!("add `<frame> touch {} down X Y` at an earlier frame, or remove this line", f.id),
+                );
+            }
+            (phase, Some(i)) => {
+                let place = f.pos.unwrap_or(down[i].2);
+                down[i].2 = place;
+                if phase != TouchPhase::Move {
+                    down.remove(i);
+                }
+                place
+            }
+        };
+        events[f.at].event = InputEvent::Touch { id: f.id, phase: f.phase, pos: place };
     }
     Ok(())
 }
@@ -548,5 +711,135 @@ mod tests {
         assert!(parse("t", "5 pad south down\n6 pad disconnect\n7 pad south up\n").is_err());
         // a key down does not satisfy a pad button's up
         assert!(parse("t", "5 a down\n6 pad south up\n").is_err());
+    }
+
+    fn finger(frame: u64, id: u64, phase: TouchPhase, x: f32, y: f32) -> ScriptedInput {
+        ScriptedInput { frame, event: InputEvent::Touch { id, phase, pos: Vec2::new(x, y) } }
+    }
+
+    #[test]
+    fn touch_lines_parse_down_move_up_cancel_and_tap() {
+        let text = "\
+# a finger
+40 touch 1 down 100 200
+45 TOUCH 1 Move 140.5 200
+50 touch 1 up
+60 touch 2 tap 320 180   # down, and up 3 frames later where it was
+70 touch 3 down 5 6
+72 touch 3 cancel
+80 touch 4 down 1 1
+81 touch 4 up 9 9
+";
+        use TouchPhase::{Cancel, Down, Move, Up};
+        assert_eq!(
+            parse("run.txt", text).unwrap(),
+            vec![
+                finger(40, 1, Down, 100.0, 200.0),
+                finger(45, 1, Move, 140.5, 200.0),
+                finger(50, 1, Up, 140.5, 200.0), // an `up` with no place lifts where the finger was
+                finger(60, 2, Down, 320.0, 180.0),
+                finger(60 + TAP_FRAMES, 2, Up, 320.0, 180.0),
+                finger(70, 3, Down, 5.0, 6.0),
+                finger(72, 3, Cancel, 5.0, 6.0),
+                finger(80, 4, Down, 1.0, 1.0),
+                finger(81, 4, Up, 9.0, 9.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lift_takes_the_place_the_finger_had_in_frame_order_even_if_the_file_is_not_in_order() {
+        use TouchPhase::{Down, Move, Up};
+        let ev = parse("t", "30 touch 1 up\n10 touch 1 down 1 2\n20 touch 1 move 7 8\n").unwrap();
+        assert_eq!(ev[0], finger(30, 1, Up, 7.0, 8.0));
+        assert_eq!((ev[1], ev[2]), (finger(10, 1, Down, 1.0, 2.0), finger(20, 1, Move, 7.0, 8.0)));
+    }
+
+    #[test]
+    fn a_touch_script_drives_a_real_input_state() {
+        let mut input = crate::input::Input::default();
+        for ev in parse("t", "0 touch 1 down 10 20\n0 touch 2 down 30 40\n1 touch 1 up\n").unwrap() {
+            if ev.frame == 0 {
+                input.apply(ev.event);
+            }
+        }
+        assert_eq!(input.touch_count(), 2);
+        assert_eq!(input.touch(2).unwrap().pos, Vec2::new(30.0, 40.0));
+        assert_eq!(input.mouse_pos(), Vec2::new(10.0, 20.0), "the first finger is the mouse");
+    }
+
+    #[test]
+    fn touch_mistakes_point_at_the_word_and_say_how_to_fix_it() {
+        let e = err("5 touch one down 1 2");
+        assert_eq!((e.line, e.column), (1, 9));
+        assert!(e.message.contains("'one' is not a finger id"), "{e}");
+
+        let e = err("5 touch 1 dwon 1 2");
+        assert_eq!(e.column, 11);
+        assert!(e.message.contains("'dwon' is not a touch action") && e.fix.contains("did you mean 'down'?"), "{e}");
+
+        let e = err("5 touch 1 down 10");
+        assert!(e.message.contains("expected 6 fields") && e.message.contains("found 5"), "{e}");
+        assert!(e.fix.contains("FRAME touch 1 down 100 200"), "{e}");
+        let e = err("5 touch 1 down 10 20 30");
+        assert!(e.message.contains("extra '30'"), "{e}");
+        let e = err("5 touch 1");
+        assert!(e.message.contains("expected 4 fields") && e.message.contains("found 3"), "{e}");
+        let e = err("5 touch");
+        assert!(e.message.contains("expected 4 fields") && e.message.contains("found 2"), "{e}");
+        let e = err("5 touch 1 up 10");
+        assert!(e.message.contains("expected 6 fields") && e.message.contains("found 5"), "{e}");
+    }
+
+    #[test]
+    fn touch_positions_must_be_numbers_on_a_screen() {
+        let e = err("5 touch 1 down left 20");
+        assert_eq!(e.column, 16);
+        assert!(e.message.contains("'left' is not a number") && e.fix.contains("screen pixels"), "{e}");
+        let e = err("5 touch 1 down 10 NaN");
+        assert!(e.message.contains("NaN is not a place on a screen"), "{e}");
+        let e = err("5 touch 1 down 1e9 5");
+        assert!(e.message.contains("is not a place on a screen") && e.fix.contains("100000"), "{e}");
+        let e = err("5 touch 1 up 1 inf");
+        assert!(e.message.contains("inf is not a place"), "{e}");
+        assert!(parse("t", "5 touch 1 down -20 -5\n").is_ok(), "off the edge is allowed");
+    }
+
+    #[test]
+    fn fingers_are_down_once_and_move_and_lift_only_while_down() {
+        let e = err("5 touch 1 down 1 1\n6 touch 1 down 2 2\n");
+        assert_eq!(e.line, 2);
+        assert!(e.message.contains("touch 1 goes down at frame 6 but is still down from line 1"), "{e}");
+        assert!(e.fix.contains("6 touch 1 up"), "{e}");
+
+        let e = err("5 touch 1 move 1 1\n");
+        assert!(e.message.contains("touch 1 moves at frame 5 but is not down"), "{e}");
+        let e = err("5 touch 1 up\n");
+        assert!(e.message.contains("touch 1 lifts at frame 5 but is not down"), "{e}");
+        let e = err("5 touch 1 down 1 1\n6 touch 1 up\n7 touch 1 cancel\n");
+        assert!(e.message.contains("lifts at frame 7"), "{e}");
+
+        // another id, a lift and a new landing on the same frame, and taps three frames apart are fine
+        assert!(parse("t", "5 touch 1 down 1 1\n5 touch 2 down 2 2\n").is_ok());
+        assert!(parse("t", "5 touch 1 down 1 1\n6 touch 1 up\n6 touch 1 down 3 3\n").is_ok());
+        assert!(parse("t", "5 touch 1 tap 1 1\n8 touch 1 tap 1 1\n").is_ok());
+        assert!(parse("t", "5 touch 1 tap 1 1\n7 touch 1 tap 1 1\n").is_err());
+        // a key or a pad button of the same number does not count as a finger
+        assert!(parse("t", "5 a down\n5 pad south down\n5 touch 1 down 1 1\n").is_ok());
+        assert!(parse("t", "5 a down\n6 touch 1 up\n").is_err());
+    }
+
+    #[test]
+    fn more_fingers_than_the_engine_tracks_is_an_error() {
+        let mut text = String::new();
+        for id in 0..MAX_TOUCHES {
+            text += &format!("5 touch {id} down {id} 0\n");
+        }
+        assert!(parse("t", &text).is_ok());
+        let e = err(&format!("{text}6 touch 99 down 0 0\n"));
+        assert_eq!(e.line, MAX_TOUCHES + 1);
+        assert!(e.message.contains("more than 10 fingers are down at frame 6"), "{e}");
+        // one lifts first: fine
+        assert!(parse("t", &format!("{text}6 touch 0 up\n6 touch 99 down 0 0\n")).is_ok());
     }
 }

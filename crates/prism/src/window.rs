@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, MouseButton as WinitButton, WindowEvent};
+use winit::event::{ElementState, MouseButton as WinitButton, TouchPhase as WinitPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::window::{Window, WindowId};
 
 use crate::image::Image;
-use crate::input::{Input, Key, MouseButton};
+use crate::input::{Input, InputEvent, Key, MouseButton, TouchPhase};
 use crate::pacing::Pacer;
 use crate::renderer::{RenderStats, Renderer, RendererError, SpriteInstance};
 use crate::software_renderer::SoftwareRenderer;
@@ -71,6 +71,17 @@ fn to_logical(pos: PhysicalPosition<f64>, (fx, fy, dw, dh): Fit, w: i32, h: i32)
     vec2((pos.x as f32 - fx as f32) * w as f32 / dw as f32, (pos.y as f32 - fy as f32) * h as f32 / dh as f32)
 }
 
+/// A finger of the window as the [`InputEvent`] the engine understands (the position goes through the letterbox).
+fn touch_event(id: u64, phase: WinitPhase, pos: PhysicalPosition<f64>, fit: Fit, w: i32, h: i32) -> InputEvent {
+    let phase = match phase {
+        WinitPhase::Started => TouchPhase::Down,
+        WinitPhase::Moved => TouchPhase::Move,
+        WinitPhase::Ended => TouchPhase::Up,
+        WinitPhase::Cancelled => TouchPhase::Cancel,
+    };
+    InputEvent::Touch { id, phase, pos: to_logical(pos, fit, w, h) }
+}
+
 /// winit's physical key to Prism's [`Key`] (anything not listed is `Key::Unknown`).
 fn map_key(code: KeyCode) -> Key {
     macro_rules! table {
@@ -97,6 +108,7 @@ enum Event {
     Key(Key, bool),
     Button(MouseButton, bool),
     Cursor(PhysicalPosition<f64>),
+    Touch(u64, WinitPhase, PhysicalPosition<f64>),
     /// The window lost focus: release everything so no key stays "stuck" down.
     Blur,
 }
@@ -144,6 +156,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => self.events.push(Event::Cursor(position)),
+            WindowEvent::Touch(t) => self.events.push(Event::Touch(t.id, t.phase, t.location)),
             WindowEvent::MouseInput { state, button, .. } => {
                 let down = state == ElementState::Pressed;
                 match button {
@@ -169,6 +182,8 @@ pub struct WindowRenderer {
     /// Keys and buttons currently held (to release them on focus loss).
     held_keys: Vec<Key>,
     held_buttons: Vec<MouseButton>,
+    /// Fingers currently down (to cancel them on focus loss).
+    held_touches: Vec<u64>,
     cursor: PhysicalPosition<f64>,
     vsync: bool,
     pacer: Pacer,
@@ -230,6 +245,7 @@ impl WindowRenderer {
             event_loop,
             held_keys: Vec::new(),
             held_buttons: Vec::new(),
+            held_touches: Vec::new(),
             cursor: PhysicalPosition::new(0.0, 0.0),
             vsync,
             pacer: Pacer::new(60.0),
@@ -440,7 +456,19 @@ impl Renderer for WindowRenderer {
                     self.cursor = pos;
                     input.set_mouse_pos(to_logical(pos, geometry, w, h));
                 }
+                Event::Touch(id, phase, pos) => {
+                    match phase {
+                        WinitPhase::Started if !self.held_touches.contains(&id) => self.held_touches.push(id),
+                        WinitPhase::Ended | WinitPhase::Cancelled => self.held_touches.retain(|&t| t != id),
+                        _ => {}
+                    }
+                    input.apply(touch_event(id, phase, pos, geometry, w, h));
+                }
                 Event::Blur => {
+                    // the window lost focus: fingers the system will no longer report are cancelled, not lifted
+                    for id in self.held_touches.drain(..) {
+                        input.set_touch(id, TouchPhase::Cancel, Vec2::new(f32::NAN, f32::NAN));
+                    }
                     for key in self.held_keys.drain(..) {
                         input.set_key(key, false);
                     }
@@ -518,6 +546,18 @@ mod tests {
         let double = fit(1280, 720, 640, 360);
         let p = to_logical(PhysicalPosition::new(1280.0, 720.0), double, 640, 360);
         assert_eq!((p.x, p.y), (640.0, 360.0));
+    }
+
+    #[test]
+    fn fingers_map_through_the_letterbox_and_keep_their_phase() {
+        let geometry = fit(1000, 360, 640, 360); // (180, 0, 640, 360)
+        let at = PhysicalPosition::new(500.0, 180.0);
+        let ev = |phase| touch_event(7, phase, at, geometry, 640, 360);
+        let want = |phase| InputEvent::Touch { id: 7, phase, pos: vec2(320.0, 180.0) };
+        assert_eq!(ev(WinitPhase::Started), want(TouchPhase::Down));
+        assert_eq!(ev(WinitPhase::Moved), want(TouchPhase::Move));
+        assert_eq!(ev(WinitPhase::Ended), want(TouchPhase::Up));
+        assert_eq!(ev(WinitPhase::Cancelled), want(TouchPhase::Cancel));
     }
 
     #[test]

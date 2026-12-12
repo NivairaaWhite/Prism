@@ -12,6 +12,8 @@
 //! Controls: WASD/arrows = move | mouse = aim | hold left click = fire | Space/Shift = dash
 //! (brief invulnerability) | P = pause | Enter/click = start & retry | T = title (game over
 //! screen) | F1/F2 = debug | Esc = quit
+//! Gamepad: left stick = move | right stick = aim | triggers/bumpers/X = fire | B or LB = dash | Start = pause
+//! Touch: left half = floating stick | hold a finger on the right half = aim there and fire | DASH and pause buttons
 //!
 //! Structure: `data.rs` (the balance file's loader, wave planner, map validation: plain data), this file (scenes:
 //! Title -> Play -> GameOver -> Play ...), and the files in `crates/prism-games/data/arena/`: the pictures (`art/*.png`),
@@ -19,6 +21,7 @@
 //! the program; `--data DIR` (or `FILE.pak`) reads them from outside instead, and edits to a folder show while it runs.
 
 mod data;
+mod touch;
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -34,6 +37,7 @@ use data::{
     ArenaMap, Behavior, EnemyDef, FlowField, MAX_ENEMY_KINDS, PICKUP_KINDS, PickupKind, Rules, TILE, Tuning, layer,
     load_map, parse_map, parse_map_in, plan_wave_into, player_frame_for,
 };
+use touch::TouchPad;
 
 /// The game's files, inside the program. `--data DIR` (or a `.pak`) reads them from outside instead.
 const FILES: &[(&str, &[u8])] = source::embed!(
@@ -383,6 +387,7 @@ impl TitleScene {
 
 impl Scene for TitleScene {
     fn on_enter(&mut self, e: &mut Engine) {
+        e.input.set_touch_mouse(true); // a tap is a click on the menus
         let mut s = self.s.borrow_mut();
         s.prepare(e);
         build_arena(e, &s, false);
@@ -413,12 +418,19 @@ impl Scene for TitleScene {
         text_center(r, "PRISM ARENA", h * 0.20 + bob, hex(0x4DD2FF), 8.0 * ui);
         text_center(r, "SURVIVE THE WAVES", h * 0.20 + 72.0 * ui, hex(0xE8F0FF), 2.0 * ui);
         if self.t % 1.2 < 0.8 {
-            text_center(r, "PRESS ENTER OR CLICK TO START", h * 0.58, hex(0xFFE14D), 2.0 * ui);
+            text_center(r, "PRESS ENTER, CLICK OR TAP TO START", h * 0.58, hex(0xFFE14D), 2.0 * ui);
         }
         text_center(
             r,
             "WASD MOVE   MOUSE AIM   CLICK FIRE   SPACE DASH   P PAUSE",
             h * 0.70,
+            Color::new(1.0, 1.0, 1.0, 0.75),
+            ui,
+        );
+        text_center(
+            r,
+            "TOUCH  LEFT HALF MOVES   RIGHT HALF AIMS AND FIRES",
+            h * 0.70 + 14.0 * ui,
             Color::new(1.0, 1.0, 1.0, 0.75),
             ui,
         );
@@ -460,6 +472,10 @@ struct PlayScene {
     /// the same events on every replay, so it is not hashed.
     pad_aim: bool,
     last_mouse: Vec2,
+    /// The mouse has moved or clicked in this run: it is the aim, and its crosshair is drawn, even on a touch device.
+    mouse_moved: bool,
+    /// Touch controls: input state like `pad_aim`, rebuilt from the same events on every replay, so not hashed.
+    touch: TouchPad,
     dash_dir: Vec2,
 
     hp: f32,
@@ -521,6 +537,8 @@ impl PlayScene {
             aim: vec2(1.0, 0.0),
             pad_aim: false,
             last_mouse: Vec2::ZERO,
+            mouse_moved: false,
+            touch: TouchPad::new(),
             dash_dir: vec2(1.0, 0.0),
             hp: 100.0,
             invuln: 0.0,
@@ -568,7 +586,10 @@ impl PlayScene {
         let t = self.tune;
 
         // Keys give a unit vector (exactly what `normalized()` always gave); a stick gives its own length up to 1.
-        let want = e.input.move_vector("left", "right", "up", "down");
+        // A finger on the touch stick wins over both.
+        let touch_move = self.touch.stick.value();
+        let want =
+            if touch_move.length_sq() > 0.0 { touch_move } else { e.input.move_vector("left", "right", "up", "down") };
 
         // Dash: a short burst in the move direction (or the aim direction when standing still).
         if self.dash_buffer > 0.0 && self.dash_cd <= 0.0 && self.dash_time <= 0.0 {
@@ -596,7 +617,8 @@ impl PlayScene {
         }
 
         // Fire (hold the button).
-        if (e.input.mouse_down(MouseButton::Left) || e.input.action_down("fire")) && self.fire_cd <= 0.0 {
+        let firing = e.input.mouse_down(MouseButton::Left) || e.input.action_down("fire") || self.touch.aim.held();
+        if firing && self.fire_cd <= 0.0 {
             self.fire(e, pos);
             self.fire_cd = t.fire_interval / if self.rapid_t > 0.0 { 2.0 } else { 1.0 };
         }
@@ -640,21 +662,31 @@ impl PlayScene {
         if self.dead {
             return;
         }
-        // The mouse aims until the right stick is used, and again as soon as the mouse moves or clicks. (A pad that
-        // never touches its stick keeps the mouse, so a key-and-mouse run behaves exactly as before.)
+        // A finger on the right half aims (and fires) where it is. Otherwise the mouse aims until the right stick is
+        // used, and again as soon as the mouse moves or clicks. (A pad that never touches its stick keeps the mouse,
+        // so a key-and-mouse run behaves exactly as before; on a touch screen the mouse, which is not there, is
+        // ignored until it moves.)
         let stick = e.input.move_vector("aim_left", "aim_right", "aim_up", "aim_down");
         let mouse = e.input.mouse_pos();
+        let touch_aim = self.touch.aim.held();
         if stick.length_sq() > 0.09 {
             self.pad_aim = true;
         } else if mouse != self.last_mouse || e.input.mouse_pressed(MouseButton::Left) {
             self.pad_aim = false;
+            self.mouse_moved = true;
         }
         self.last_mouse = mouse;
-        if self.pad_aim {
+        let mouse_aims = !e.input.touch_used() || self.mouse_moved;
+        if touch_aim {
+            let d = e.screen_to_world(self.touch.aim.pos()) - pos;
+            if d.length_sq() > 4.0 {
+                self.aim = d.normalized();
+            }
+        } else if self.pad_aim {
             if stick.length_sq() > 0.09 {
                 self.aim = stick.normalized();
             }
-        } else {
+        } else if mouse_aims {
             let d = e.screen_to_world(mouse) - pos;
             if d.length_sq() > 4.0 {
                 self.aim = d.normalized();
@@ -668,10 +700,15 @@ impl PlayScene {
             spr.color = if blink { Color::new(1.0, 1.0, 1.0, 0.35) } else { Color::new(1.0, 1.0, 1.0, 1.0) };
         }
         // Look-ahead toward the cursor, measured on screen so it does not feed back into the camera.
-        let off = if self.pad_aim {
+        let toward = |p: Vec2| (p - e.camera.viewport * 0.5) * (0.22 / maxf(0.1, e.camera.zoom));
+        let off = if touch_aim {
+            toward(self.touch.aim.pos())
+        } else if self.pad_aim {
             stick * 150.0
+        } else if mouse_aims {
+            toward(mouse)
         } else {
-            (mouse - e.camera.viewport * 0.5) * (0.22 / maxf(0.1, e.camera.zoom))
+            Vec2::ZERO
         };
         let len = off.length();
         let offset = if len > 150.0 { off * (150.0 / len) } else { off };
@@ -1464,6 +1501,9 @@ impl Scene for PlayScene {
     }
 
     fn on_enter(&mut self, e: &mut Engine) {
+        // The fingers belong to the touch controls here; the first one must not also click and aim as a mouse.
+        e.input.set_touch_mouse(false);
+        self.last_mouse = e.input.mouse_pos(); // where the pointer is now is not the mouse having moved
         let (map_player, seed, runs) = {
             let mut s = self.s.borrow_mut();
             s.prepare(e);
@@ -1614,10 +1654,15 @@ impl Scene for PlayScene {
         if autopilot && !e.paused {
             self.drive_bot(e); // a bot, like a player, does nothing while the game is paused
         }
-        if e.input.action_pressed("pause") && !self.dead {
+        {
+            let (w, h) = (e.renderer.width() as f32, e.renderer.height() as f32);
+            let ui = ui_scale(&*e.renderer);
+            self.touch.update(&e.input, w, h, ui);
+        }
+        if (e.input.action_pressed("pause") || self.touch.pause.began()) && !self.dead {
             e.paused = !e.paused;
         }
-        if e.input.action_pressed("dash") {
+        if e.input.action_pressed("dash") || (self.touch.dash.began() && !e.paused) {
             self.dash_buffer = 0.15;
         }
 
@@ -1662,6 +1707,7 @@ impl Scene for PlayScene {
         let cam = &e.camera;
         let paused = e.paused;
         let mouse = e.input.mouse_pos();
+        let touch_used = e.input.touch_used();
         let player_pos = w.get::<Transform>(self.player).map(|t| t.position);
         let left = (w.count::<&Enemy>() + w.count::<&SpawnWarning>()) as i32 + (self.queue.len() - self.qpos) as i32;
         let t = self.tune;
@@ -1686,9 +1732,10 @@ impl Scene for PlayScene {
             r.draw_line(a, b, Color::new(1.0, 0.35, 0.35, 0.28));
         }
 
-        // Crosshair at the mouse.
-        if !self.dead {
-            let m = mouse;
+        // Crosshair at the mouse, or at the finger that aims. A touch screen without a mouse has none until it moves.
+        let touch_aim = self.touch.aim.held();
+        if !self.dead && (touch_aim || !touch_used || self.mouse_moved) {
+            let m = if touch_aim { self.touch.aim.pos() } else { mouse };
             let c = Color::new(1.0, 1.0, 1.0, 0.9);
             let (g, l, th) = (4.0 * ui, 5.0 * ui, maxf(1.0, ui));
             r.fill_rect(rect(m.x - g - l, m.y - th * 0.5, m.x - g, m.y + th * 0.5), c);
@@ -1783,7 +1830,12 @@ impl Scene for PlayScene {
         if paused {
             r.fill_rect(rect(0.0, 0.0, ww, hh), Color::new(0.0, 0.0, 0.0, 0.45));
             text_center(r, "PAUSED", hh * 0.40, Color::new(1.0, 1.0, 1.0, 1.0), 6.0 * ui);
-            text_center(r, "P TO RESUME", hh * 0.40 + 56.0 * ui, Color::new(1.0, 1.0, 1.0, 0.8), 2.0 * ui);
+            let how = if touch_used { "TAP THE PAUSE BUTTON TO RESUME" } else { "P TO RESUME" };
+            text_center(r, how, hh * 0.40 + 56.0 * ui, Color::new(1.0, 1.0, 1.0, 0.8), 2.0 * ui);
+        }
+        if touch_used && !self.dead {
+            let ready = 1.0 - clampf(self.dash_cd / t.dash_cooldown, 0.0, 1.0);
+            self.touch.draw(r, ui, ready, paused);
         }
     }
 }
@@ -1805,6 +1857,7 @@ impl GameOverScene {
 
 impl Scene for GameOverScene {
     fn on_enter(&mut self, e: &mut Engine) {
+        e.input.set_touch_mouse(true);
         let mut s = self.s.borrow_mut();
         s.prepare(e);
         build_arena(e, &s, false);

@@ -4,6 +4,10 @@
 //! * Keys and the mouse as before.
 //! * Gamepads ([`crate::gamepad`]): up to four, each with buttons, two sticks and two triggers, a radial dead zone and
 //!   edges that last one frame like keys.
+//! * Touch: up to [`MAX_TOUCHES`] fingers, each with an id, its position, where it started and one-frame `started` /
+//!   `ended` flags. By default the first finger also acts as the left mouse button (see
+//!   [`Input::set_touch_mouse`]), so menus and [`crate::ui::Ui::button`] work with a tap. [`crate::touch`] has the
+//!   virtual stick and button helpers games build on.
 //! * Actions are named bindings to any mix of keys, pad buttons and stick or trigger directions
 //!   ([`Source`]); [`Input::action_value`] is analog (0 to 1), [`Input::axis`] and [`Input::move_vector`] combine
 //!   actions into a -1 to 1 axis or a stick-like vector. With only keys bound, every answer is exactly what it was
@@ -99,6 +103,41 @@ impl From<Key> for Source {
     }
 }
 
+/// How many fingers are tracked at once. A finger that lands while all slots are taken is ignored.
+pub const MAX_TOUCHES: usize = 10;
+
+/// Where the emulated mouse is parked when the system takes a finger away ([`TouchPhase::Cancel`]): far outside any
+/// screen, so the release is not a click on whatever the finger was over.
+const PARKED: Vec2 = Vec2 { x: -1.0e6, y: -1.0e6 };
+
+/// What a finger did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    /// Landed. A `Down` for a finger that is already down counts as a `Move`.
+    Down,
+    Move,
+    /// Lifted, at the position the event carries.
+    Up,
+    /// The system took the finger away (a palm, a gesture, an interruption). Like `Up`, but the emulated mouse does
+    /// not click.
+    Cancel,
+}
+
+/// One finger on the screen, in screen (logical) pixels. A finger that lifts stays readable for the rest of that
+/// frame with `ended` set, then it is gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    /// The id the backend or script gave the finger; it identifies it until it lifts.
+    pub id: u64,
+    pub pos: Vec2,
+    /// Where it landed.
+    pub start: Vec2,
+    /// Landed this frame.
+    pub started: bool,
+    /// Lifted (or was cancelled) this frame.
+    pub ended: bool,
+}
+
 /// A change of input state, as a script or a backend reports it. [`Input::apply`] performs it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputEvent {
@@ -122,6 +161,13 @@ pub enum InputEvent {
     PadConnected {
         pad: u8,
         connected: bool,
+    },
+    /// A finger. `pos` is in screen (logical) pixels. `Down` and `Move` with a position that is not finite are
+    /// ignored; an `Up` or `Cancel` with one lifts the finger where it was.
+    Touch {
+        id: u64,
+        phase: TouchPhase,
+        pos: Vec2,
     },
 }
 
@@ -161,6 +207,13 @@ pub struct Input {
     mouse_pos: Vec2,
     pads: [Pad; MAX_PADS],
     deadzone: f32,
+    touches: [Option<Touch>; MAX_TOUCHES],
+    /// A finger has been seen since this `Input` was made: the device has a touch screen.
+    touch_seen: bool,
+    /// Whether the first finger also plays the left mouse button.
+    touch_mouse: bool,
+    /// The finger that is playing the mouse right now.
+    mouse_finger: Option<u64>,
     actions: HashMap<String, Vec<Source>>,
 }
 
@@ -176,6 +229,10 @@ impl Default for Input {
             mouse_pos: Vec2::ZERO,
             pads: [Pad::default(); MAX_PADS],
             deadzone: DEFAULT_DEADZONE,
+            touches: [None; MAX_TOUCHES],
+            touch_seen: false,
+            touch_mouse: true,
+            mouse_finger: None,
             actions: HashMap::new(),
         }
     }
@@ -193,6 +250,13 @@ impl Input {
             pad.released = [false; PAD_BUTTONS];
             pad.prev_axes = pad.axes;
         }
+        for slot in &mut self.touches {
+            match slot {
+                Some(t) if t.ended => *slot = None,
+                Some(t) => t.started = false,
+                None => {}
+            }
+        }
     }
 
     /// Performs one [`InputEvent`].
@@ -202,6 +266,7 @@ impl Input {
             InputEvent::PadButton { pad, button, down } => self.set_pad_button(usize::from(pad), button, down),
             InputEvent::PadAxis { pad, axis, value } => self.set_pad_axis(usize::from(pad), axis, value),
             InputEvent::PadConnected { pad, connected } => self.set_pad_connected(usize::from(pad), connected),
+            InputEvent::Touch { id, phase, pos } => self.set_touch(id, phase, pos),
         }
     }
 
@@ -345,6 +410,92 @@ impl Input {
     /// An axis as games read it: a stick component after the dead zone, or a trigger.
     pub fn pad_axis(&self, pad: usize, axis: PadAxis) -> f32 {
         self.pads.get(pad).map_or(0.0, |p| axis_of(&p.axes, axis, self.deadzone))
+    }
+
+    // ---- touch ----
+
+    /// A finger lands, moves or lifts. While [`Input::touch_mouse`] is on (the default) the first finger to land
+    /// also moves the mouse and holds the left button until it lifts; fingers that land meanwhile do not touch the
+    /// mouse.
+    pub fn set_touch(&mut self, id: u64, phase: TouchPhase, pos: Vec2) {
+        let finite = pos.x.is_finite() && pos.y.is_finite();
+        let live = self.touches.iter().position(|t| t.is_some_and(|t| t.id == id && !t.ended));
+        match (phase, live) {
+            (TouchPhase::Down | TouchPhase::Move, _) if !finite => {}
+            (TouchPhase::Down, None) => {
+                self.touch_seen = true;
+                // a finger that lifted this frame and lands again under the same id replaces its old slot
+                let slot = self
+                    .touches
+                    .iter()
+                    .position(|t| t.is_some_and(|t| t.id == id))
+                    .or_else(|| self.touches.iter().position(Option::is_none));
+                let Some(slot) = slot else { return };
+                self.touches[slot] = Some(Touch { id, pos, start: pos, started: true, ended: false });
+                if self.touch_mouse && self.mouse_finger.is_none() {
+                    self.mouse_finger = Some(id);
+                    self.set_mouse_pos(pos);
+                    self.set_mouse_button(MouseButton::Left, true);
+                }
+            }
+            (TouchPhase::Down | TouchPhase::Move, Some(i)) => {
+                if let Some(t) = &mut self.touches[i] {
+                    t.pos = pos;
+                }
+                if self.mouse_finger == Some(id) {
+                    self.set_mouse_pos(pos);
+                }
+            }
+            (TouchPhase::Up | TouchPhase::Cancel, Some(i)) => {
+                let Some(t) = &mut self.touches[i] else { return };
+                if finite {
+                    t.pos = pos;
+                }
+                t.ended = true;
+                let at = t.pos;
+                if self.mouse_finger == Some(id) {
+                    self.mouse_finger = None;
+                    self.set_mouse_pos(if phase == TouchPhase::Cancel { PARKED } else { at });
+                    self.set_mouse_button(MouseButton::Left, false);
+                }
+            }
+            (TouchPhase::Move | TouchPhase::Up | TouchPhase::Cancel, None) => {}
+        }
+    }
+
+    /// Whether the first finger also plays the left mouse button (default: yes). A game with its own touch controls
+    /// switches this off while they are on screen, so a finger on the steering stick does not also click and aim.
+    /// Switching it off while that finger is down lifts the emulated button where it stands.
+    pub fn set_touch_mouse(&mut self, on: bool) {
+        self.touch_mouse = on;
+        if !on && self.mouse_finger.take().is_some() {
+            self.set_mouse_button(MouseButton::Left, false);
+        }
+    }
+
+    pub fn touch_mouse(&self) -> bool {
+        self.touch_mouse
+    }
+
+    /// A finger has touched the screen at least once: the player has a touch screen. Games show touch controls only
+    /// then.
+    pub fn touch_used(&self) -> bool {
+        self.touch_seen
+    }
+
+    /// How many fingers are down (one that lifted this frame no longer counts).
+    pub fn touch_count(&self) -> usize {
+        self.touches.iter().flatten().filter(|t| !t.ended).count()
+    }
+
+    /// Every finger down, plus those that lifted this frame (`ended`). A new finger takes the first free slot, so the
+    /// order is stable for as long as a finger is down.
+    pub fn touches(&self) -> impl Iterator<Item = Touch> + '_ {
+        self.touches.iter().flatten().copied()
+    }
+
+    pub fn touch(&self, id: u64) -> Option<Touch> {
+        self.touches().find(|t| t.id == id)
     }
 
     // ---- action mapping ----
@@ -506,6 +657,148 @@ mod tests {
         i.set_key(Key::Left, false);
         i.bind("left", &[Key::Left]);
         assert!(i.action_released("left"));
+    }
+
+    // ---- touch ----
+
+    fn v(x: f32, y: f32) -> Vec2 {
+        Vec2::new(x, y)
+    }
+
+    #[test]
+    fn a_finger_lands_moves_and_lifts_with_one_frame_flags() {
+        let mut i = Input::default();
+        assert!(!i.touch_used() && i.touch_count() == 0 && i.touch(1).is_none());
+        i.set_touch(1, TouchPhase::Down, v(10.0, 20.0));
+        let t = i.touch(1).unwrap();
+        assert_eq!((t.pos, t.start, t.started, t.ended), (v(10.0, 20.0), v(10.0, 20.0), true, false));
+        assert!(i.touch_used() && i.touch_count() == 1);
+
+        i.begin_frame();
+        i.set_touch(1, TouchPhase::Move, v(30.0, 40.0));
+        let t = i.touch(1).unwrap();
+        assert_eq!((t.pos, t.start, t.started), (v(30.0, 40.0), v(10.0, 20.0), false));
+
+        i.begin_frame();
+        i.set_touch(1, TouchPhase::Up, v(31.0, 41.0));
+        let t = i.touch(1).unwrap();
+        assert!(t.ended && t.pos == v(31.0, 41.0), "readable for the frame it lifted in");
+        assert_eq!(i.touch_count(), 0, "but no longer down");
+        i.begin_frame();
+        assert!(i.touch(1).is_none() && i.touches().count() == 0);
+        assert!(i.touch_used(), "the screen has been touched, so it stays a touch device");
+    }
+
+    #[test]
+    fn touches_that_make_no_sense_change_nothing() {
+        let mut i = Input::default();
+        i.set_touch(1, TouchPhase::Move, v(1.0, 1.0)); // never landed
+        i.set_touch(1, TouchPhase::Up, v(1.0, 1.0));
+        i.set_touch(1, TouchPhase::Down, v(f32::NAN, 0.0)); // not a place
+        i.set_touch(1, TouchPhase::Down, v(0.0, f32::INFINITY));
+        assert!(i.touches().count() == 0 && !i.touch_used());
+
+        i.set_touch(2, TouchPhase::Down, v(5.0, 5.0));
+        i.set_touch(2, TouchPhase::Move, v(f32::NAN, 9.0)); // ignored: it stays where it was
+        assert_eq!(i.touch(2).unwrap().pos, v(5.0, 5.0));
+        i.set_touch(2, TouchPhase::Down, v(6.0, 6.0)); // a second Down is a Move
+        assert_eq!((i.touches().count(), i.touch(2).unwrap().pos), (1, v(6.0, 6.0)));
+        i.set_touch(2, TouchPhase::Up, v(f32::NAN, f32::NAN)); // a lift with no place keeps the last one
+        assert_eq!(i.touch(2).unwrap().pos, v(6.0, 6.0));
+    }
+
+    #[test]
+    fn ten_fingers_fit_and_the_eleventh_is_ignored() {
+        let mut i = Input::default();
+        for id in 0..12u64 {
+            i.set_touch(id, TouchPhase::Down, v(id as f32, 0.0));
+        }
+        assert_eq!(i.touch_count(), MAX_TOUCHES);
+        assert!(i.touch(9).is_some() && i.touch(10).is_none() && i.touch(11).is_none());
+        i.set_touch(3, TouchPhase::Up, v(3.0, 0.0));
+        i.begin_frame(); // the slot is free again
+        i.set_touch(10, TouchPhase::Down, v(10.0, 0.0));
+        assert!(i.touch(10).is_some() && i.touch_count() == MAX_TOUCHES);
+        // a lifted finger's id can come back in the same frame
+        i.set_touch(10, TouchPhase::Up, v(10.0, 0.0));
+        i.set_touch(10, TouchPhase::Down, v(50.0, 0.0));
+        let again = i.touch(10).unwrap();
+        assert!(again.started && !again.ended && again.start == v(50.0, 0.0));
+        assert_eq!(i.touches().filter(|t| t.id == 10).count(), 1);
+    }
+
+    #[test]
+    fn the_first_finger_plays_the_mouse_and_later_ones_do_not() {
+        let mut i = Input::default();
+        i.set_touch(1, TouchPhase::Down, v(100.0, 50.0));
+        assert!(i.mouse_down(MouseButton::Left) && i.mouse_pressed(MouseButton::Left));
+        assert_eq!(i.mouse_pos(), v(100.0, 50.0));
+
+        i.set_touch(2, TouchPhase::Down, v(300.0, 300.0)); // a second finger leaves the mouse alone
+        i.set_touch(2, TouchPhase::Move, v(310.0, 300.0));
+        assert_eq!(i.mouse_pos(), v(100.0, 50.0));
+        i.set_touch(1, TouchPhase::Move, v(110.0, 60.0));
+        assert_eq!(i.mouse_pos(), v(110.0, 60.0));
+
+        i.begin_frame();
+        i.set_touch(1, TouchPhase::Up, v(112.0, 61.0)); // the mouse button follows the first finger, not the last
+        assert!(!i.mouse_down(MouseButton::Left) && i.mouse_released(MouseButton::Left));
+        assert_eq!(i.mouse_pos(), v(112.0, 61.0), "released where the finger lifted: a click on what was under it");
+        i.set_touch(2, TouchPhase::Move, v(5.0, 5.0));
+        assert_eq!(i.mouse_pos(), v(112.0, 61.0), "finger 2 never became the mouse");
+
+        // a new finger is the mouse again once the first one is gone
+        i.begin_frame();
+        i.set_touch(3, TouchPhase::Down, v(7.0, 8.0));
+        assert!(i.mouse_down(MouseButton::Left) && i.mouse_pos() == v(7.0, 8.0));
+    }
+
+    #[test]
+    fn a_cancelled_finger_lifts_the_mouse_without_a_click_target() {
+        let mut i = Input::default();
+        i.set_touch(1, TouchPhase::Down, v(100.0, 50.0));
+        i.begin_frame();
+        i.set_touch(1, TouchPhase::Cancel, v(100.0, 50.0));
+        assert!(i.mouse_released(MouseButton::Left) && !i.mouse_down(MouseButton::Left));
+        let p = i.mouse_pos();
+        assert!(p.x < -1000.0 && p.y < -1000.0 && p.x.is_finite(), "parked far off screen, not over a button: {p:?}");
+        assert!(i.touch(1).unwrap().ended);
+    }
+
+    #[test]
+    fn touch_can_be_kept_away_from_the_mouse() {
+        let mut i = Input::default();
+        i.set_touch_mouse(false);
+        assert!(!i.touch_mouse());
+        i.set_touch(1, TouchPhase::Down, v(100.0, 50.0));
+        i.set_touch(1, TouchPhase::Move, v(120.0, 50.0));
+        i.set_touch(1, TouchPhase::Up, v(120.0, 50.0));
+        assert!(!i.mouse_pressed(MouseButton::Left) && !i.mouse_released(MouseButton::Left));
+        assert_eq!(i.mouse_pos(), Vec2::ZERO);
+        assert!(i.touch_used());
+
+        // switching it off under a finger that is playing the mouse lifts the button, so nothing stays pressed
+        let mut i = Input::default();
+        i.set_touch(1, TouchPhase::Down, v(100.0, 50.0));
+        i.begin_frame();
+        i.set_touch_mouse(false);
+        assert!(!i.mouse_down(MouseButton::Left) && i.mouse_released(MouseButton::Left));
+        i.set_touch(1, TouchPhase::Move, v(300.0, 50.0)); // the finger no longer drags the pointer
+        i.set_touch(1, TouchPhase::Up, v(300.0, 50.0));
+        assert_eq!(i.mouse_pos(), v(100.0, 50.0));
+        i.begin_frame();
+        i.set_touch_mouse(true);
+        i.set_touch(2, TouchPhase::Down, v(1.0, 2.0));
+        assert!(i.mouse_down(MouseButton::Left));
+    }
+
+    #[test]
+    fn touch_events_apply_like_calls() {
+        let mut i = Input::default();
+        i.apply(InputEvent::Touch { id: 4, phase: TouchPhase::Down, pos: v(1.0, 2.0) });
+        assert_eq!(i.touch(4).unwrap().pos, v(1.0, 2.0));
+        i.apply(InputEvent::Touch { id: 4, phase: TouchPhase::Up, pos: v(1.0, 2.0) });
+        assert!(i.touch(4).unwrap().ended);
     }
 
     #[test]

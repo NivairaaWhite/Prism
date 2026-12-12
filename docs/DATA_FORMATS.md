@@ -125,6 +125,22 @@ A wrong word names the line and column: `pad:sout` gives `did you mean 'south'?`
 Real controllers need a driver layer that is not part of Prism yet (see `docs/HANDOFF_M6.md`); scripts and code
 (`engine.input.set_pad_button(0, PadButton::South, true)`) drive the same state a driver would.
 
+**Touch in scripts.** A finger is named by a whole number you choose; positions are screen pixels of the game's own
+resolution (`--size`), `0 0` is the top left:
+
+```text
+40  touch 1 down 100 200    # FRAME touch ID down X Y
+45  touch 1 move 140 200    # a finger moves
+50  touch 1 up              # lifts where it was; `up X Y` lifts somewhere else; `cancel` is a finger the system took
+60  touch 2 tap 320 180     # down, and up 3 frames later at the same place (what `tap` means for keys)
+```
+
+A script may not put a finger down twice, move or lift one that is not down, or hold more than 10 fingers at once;
+the error names the line. The first finger also plays the left mouse button (so a tap clicks `Ui::button`) unless a
+game turns that off with `input.set_touch_mouse(false)`. In code: `input.touches()`, `input.touch(id)` and
+`input.touch_count()`; `prism::touch::{TouchZone, TouchStick}` turn fingers into buttons and a virtual stick (the arena
+shows both). The window backend reports real touch screens through winit; that path has not been tried on hardware.
+
 ## Friction and bounce by name: `materials`
 
 ```prism

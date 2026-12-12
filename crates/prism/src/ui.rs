@@ -278,4 +278,47 @@ mod tests {
         assert_eq!(frame.get_pixel(rect.max.x as i32 + 5, 10), 0x0000_00FF, "nothing outside it");
         assert_eq!(e.state_hash(), hash, "drawing UI is not simulation state");
     }
+
+    #[test]
+    fn a_tap_clicks_a_button_and_a_finger_the_system_took_away_does_not() {
+        use crate::input::TouchPhase;
+        let mut e = engine();
+        let clicked = |e: &mut Engine| {
+            e.renderer.begin_frame(Color::BLACK);
+            let c = {
+                let mut ui = e.ui(vec2(20.0, 20.0));
+                ui.button("GO")
+            };
+            e.renderer.flush();
+            e.renderer.end_frame();
+            c
+        };
+        let on = vec2(30.0, 30.0);
+        e.input.set_touch(1, TouchPhase::Down, on);
+        assert!(!clicked(&mut e), "a finger down is a press, not a click");
+        e.input.begin_frame();
+        e.input.set_touch(1, TouchPhase::Up, on);
+        assert!(clicked(&mut e), "lifting over the button clicks it");
+
+        e.input.begin_frame();
+        e.input.set_touch(2, TouchPhase::Down, on);
+        e.input.begin_frame();
+        e.input.set_touch(2, TouchPhase::Cancel, on);
+        assert!(!clicked(&mut e), "a cancelled finger is not a click");
+
+        e.input.begin_frame();
+        e.input.set_touch(3, TouchPhase::Down, vec2(300.0, 300.0));
+        e.input.begin_frame();
+        e.input.set_touch(3, TouchPhase::Move, on); // slid onto the button and lifted
+        e.input.set_touch(3, TouchPhase::Up, on);
+        assert!(clicked(&mut e), "the click is where the finger lifts, like a mouse");
+
+        // a second finger does not click, even over the button: only the first one plays the mouse
+        e.input.begin_frame();
+        e.input.set_touch(4, TouchPhase::Down, vec2(300.0, 300.0));
+        e.input.set_touch(5, TouchPhase::Down, on);
+        e.input.begin_frame();
+        e.input.set_touch(5, TouchPhase::Up, on);
+        assert!(!clicked(&mut e));
+    }
 }

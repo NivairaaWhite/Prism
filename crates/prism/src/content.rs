@@ -554,7 +554,8 @@ impl Content {
     /// replaces the sound under the same [`SoundId`]: the next `play` uses the new one.
     ///
     /// # Errors
-    /// The file is not in the source, or is not a WAV Prism reads ([`Sound::decode_wav`] says what is wrong).
+    /// The file is not in the source, or is not a WAV Prism reads ([`crate::audio::Sound::decode_wav`] says what is
+    /// wrong).
     pub fn load_sound(&mut self, e: &mut Engine, name: &str, file: &str) -> Result<SoundId, ParseError> {
         let id = e.audio.add_wav(name, file, &self.source()?.read(file)?)?;
         self.sound_files.insert(file.to_owned(), name.to_owned());
