@@ -1,0 +1,26 @@
+prism_bench --repeat 5, Windows x86-64 (MSVC), release build with the default features
+Run by the owner on 13 Dec 2026 in PowerShell 5.1:
+    cargo run --release -p prism-games --bin prism_bench -- --repeat 5
+The CPU, core count and power plan were NOT recorded: run scripts\record_machine.ps1 on the same machine and keep its
+output next to this file before comparing these numbers with anything. This is one invocation (--repeat 5), not a
+quiet-machine measurement; compare with the Linux files in this folder only by order of magnitude (see README, "Read
+this with care"). Output copied from the terminal, with the repeated "[Prism] engine up" lines left out:
+
+ecs_iterate_1m                           3.6890 ns/entity
+ecs_iterate_after_churn_200k             3.6218 ns/entity
+ecs_iterate_after_1m_cycles              2.1632 ns/entity
+ecs_create_destroy_pair                 38.9708 ns/pair
+physics_pile_1000                        1.2958 ms/step
+physics_pile_3000                        8.1563 ms/step
+physics_settled_1200                     1.3831 ms/step
+physics_settled_1200_sleeping            0.8319 ms/step
+physics_pile_3000_2t                     7.3882 ms/step
+render_sprites_5k_640x360                1.8211 ms/frame
+render_sprites_2k_640x360                0.7980 ms/frame
+render_sprites_5k_1280x720               1.8390 ms/frame
+render_sprites_5k_1920x1080              2.2947 ms/frame
+render_idle_5k_1280x720                  0.6936 ms/frame
+render_alpha_rects_2k_1280x720           1.4756 ms/frame
+engine_mixed_frame_640x360               0.5948 ms/frame
+frame_spread_mixed_640x360               1.1892 p99/p50
+state_hash_100k                          8.6770 ms

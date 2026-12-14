@@ -31,3 +31,24 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# The sound card and controller crates are plumbing, not hot code (the mixer and the audio pump are Prism's own, in
+# `prism`), so they are built for size: every byte counts against the 2 MB Windows cap.
+[profile.release.package.cpal]
+opt-level = "s"
+[profile.release.package.gilrs-core]
+opt-level = "s"
+[profile.release.package.alsa]
+opt-level = "s"
+[profile.release.package.windows]
+opt-level = "s"
+[profile.release.package.windows-core]
+opt-level = "s"
+[profile.release.package.windows-future]
+opt-level = "s"
+[profile.release.package.windows-collections]
+opt-level = "s"
+[profile.release.package.windows-numerics]
+opt-level = "s"
+[profile.release.package.windows-threading]
+opt-level = "s"

@@ -2,11 +2,11 @@
 //!
 //! * Entities are generational handles: a stale handle to a recycled slot is detected.
 //! * Components live in sparse-set pools: dense contiguous arrays, O(1) add/remove/lookup.
-//! * [`World::each`] iterates the *smallest* pool of the query densely and looks the entity up in
+//! * [`World::each`](crate::ecs::World::each) iterates the *smallest* pool of the query densely and looks the entity up in
 //!   the others; the visiting order is the dense order of that pool and is simulation state.
 //! * Structural changes (create / destroy / insert / remove) cannot happen inside a query callback:
 //!   the world is mutably borrowed for its duration. Collect entities first, then change the world.
-//!   [`World::destroy`] therefore needs no deferral machinery.
+//!   [`World::destroy`](crate::ecs::World::destroy) therefore needs no deferral machinery.
 //!
 //! ```
 //! use prism::ecs::World;

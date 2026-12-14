@@ -27,7 +27,10 @@ bench/                 recorded benchmark baseline
 
 ## Build and run
 
-You need Rust 1.88 or newer ([rustup.rs](https://rustup.rs)). Nothing else: no SDL2, no CMake, no MSYS2.
+You need Rust 1.88 or newer ([rustup.rs](https://rustup.rs)). Nothing else on Windows and macOS: no SDL2, no CMake, no
+MSYS2. On Linux the sound card and controller support need the ALSA and udev headers once
+(`sudo apt install libasound2-dev libudev-dev pkg-config` on Debian and Ubuntu); without them, build with
+`--no-default-features --features window,parallel`.
 
 ```sh
 cargo run --release -p prism-games --bin prism_demo     # platformer (window)
@@ -77,6 +80,7 @@ Sound: `docs/AUDIO.md`; `--audio-dump out.wav` writes what a headless run played
 | `--expect-state-hash HEX` | exit 4 unless the final state hash equals `HEX` |
 | `--state-trace PATH` | write one state hash per frame (diff two traces to find the first desync) |
 | `--colliders`, `--stats`, `--no-adaptive` | start with the F2 / F1 overlays on; disable the quality ladder |
+| `--no-sound`, `--no-gamepad` | windowed: do not open the sound card; do not read real controllers (headless runs never do either) |
 
 Arena extras: `--map FILE` (custom arena, see below), `--difficulty PCT` (25 to 400), `--no-title`,
 `--expect-wave N`, `--expect-score N`. The platformer adds `--expect-coins N`. Numbers are parsed strictly
@@ -92,8 +96,12 @@ Plain `cargo build --release` in PowerShell or cmd. The window backend is `winit
 cargo build --release -p prism --no-default-features
 ```
 
-Cargo features of the `prism` crate: `window` (winit + softbuffer, default) and `parallel` (rayon bands for
-the rasteriser, default). The output is bit-identical with or without either.
+Cargo features of the `prism` crate, all default: `window` (winit + softbuffer), `parallel` (rayon bands for
+the rasteriser), `sound` (plays through the sound card with `cpal`, `docs/AUDIO.md`) and `gamepad` (reads real controllers
+with `gilrs-core`, the small layer under `gilrs`, without its 200 KB controller database; see `docs/HANDOFF_R2_R3.md` for which pads that covers). The output of a headless run, frame hashes and audio hashes included, is bit-identical with or without any
+of them: the last two are only ever opened by a windowed run. If a build must stay as small as possible, drop them:
+`cargo build --release -p prism --no-default-features --features window,parallel` (a game crate lists the same features
+on its `prism` dependency with `default-features = false`).
 
 ### Shipping a build
 
@@ -107,7 +115,8 @@ runtime is linked statically (`.cargo/config.toml`), so the executables need no 
 only Windows system DLLs. Measured on Linux (x86-64): `panic = "abort"` shrank `prism_hello` from 4.56 MB to 4.09 MB and
 `strip` to 3.20 MB, with identical goldens; the benchmark differences between the three builds were inside the machine's
 noise (the strip step cannot change generated code). Windows sizes (about 1 MB with symbols in the `.pdb`) are **not
-re-measured here**; check with `dumpbin /dependents prism_hello.exe`.
+re-measured since the sound card and controller dependencies were added**; check with
+`Get-ChildItem target\release\*.exe | Select-Object Name, Length` and `dumpbin /dependents prism_hello.exe`.
 
 The executables are **not code-signed**. Windows SmartScreen may show "Windows protected your PC" the first time one is run
 (an unsigned program without download reputation): choose *More info*, then *Run anyway*. Signing needs a paid
@@ -294,17 +303,45 @@ kernels were tried and removed: they gained 1.1 to 1.3x, under the 1.3x gate, an
 
 ## Verified, and not verified
 
-Verified here (Linux x86-64, Rust 1.97, 2 cores): all tests, clippy `-D warnings` and `rustfmt` clean in every feature
+**Verified on Linux** (x86-64, Rust 1.97, 2 cores): all tests, clippy `-D warnings` and `rustfmt` clean in every feature
 combination, goldens equal to C++, 26-run differential matrix with 0 differences, per-frame traces equal to C++, the
-window backend under Xvfb (opens, draws, polls, presents).
+window backend under Xvfb (opens, draws, polls, presents), and the sound card path against a fake ALSA device (the
+stream opens, a 600 ms test tone arrives intact, a missing device only prints a message, `--no-sound` and `--no-gamepad`
+skip their layer). The sound pump's behaviour around stalls and late starts is tested on a virtual clock with the real
+ring and pump (`audio_device.rs`, tests with `Sim`).
 
-**Not verified** (no such machine): the declared minimum Rust version 1.88 (every dependency in `Cargo.lock` declares an MSRV of at most 1.88, and the CI has a job for it, but I could only run 1.97 here), Windows, macOS, ARM64 (the CI workflow covers them but has not run), a real
-monitor and real keyboard/mouse/touchpad input on any OS, high-DPI scaling, multi-monitor behaviour. Not ported by design: the
-SDL2 window backend, the OpenGL/GLES backend, SDL_Renderer (see `docs/MIGRATION.md`). Licence: MIT (see `LICENSE`).
+**Verified on Windows** (x86-64, MSVC, PowerShell 5.1, a Realtek sound card; run by the owner on 13 Dec 2026, all four
+default features `window`, `parallel`, `sound`, `gamepad`):
+- `cargo run --release` of `prism_demo`, `prism_arena` and `prism_hello` builds and runs: a 1280x720 window
+  (`backend=software-window`, 60 Hz). The static-CRT configuration in `.cargo/config.toml` builds and links.
+- Sound from a real speaker: `cpal` 0.18 opened the default device through WASAPI (48000 Hz, 2 channels, `f32`) and the
+  games were heard, clean. Every run also printed "the device ran dry 2 time(s)" at exit, with 0 to 261 frames dropped;
+  `docs/AUDIO.md` explains what that was and what was changed because of it.
+- `gilrs-core` 0.6 (Windows Gaming Input) compiles, links and starts without a message. **No controller was plugged in**
+  (no `controllers:` line was printed), so a physical pad is still unverified.
+- `cargo test --workspace`: 437 passed, 0 failed. This includes the tests against the C++ engine (bit-for-bit: `fm`,
+  physics, rasteriser, atlas, PNG fixtures), the golden-hash runs, the agent tools and the allocation-free test. Ignored
+  on purpose: the real-sound-card beep, the three window tests that need `--ignored`, and four documentation blocks.
+- **The same inputs give the same hashes on Windows MSVC and Linux**: `prism_arena --headless --autopilot --frames 3600`
+  (frame hash `8d06bfc02a345e57`, state hash `40dfb11255855412`) and `prism_demo --headless --autopilot --frames 1800`
+  (`08c8f5c0b998457f`, `099e9e682607b3ec`) are identical on both.
+- `prism_bench` runs; its numbers are in `bench/prism_bench_windows_owner_pc.txt` (the CPU was not recorded; run
+  `scripts\record_machine.ps1` next to it).
+
+**Not verified**: input from a physical controller on any OS; a touch screen; the Windows executable size with the sound and
+controller dependencies against the 2 MB cap (check with `Get-ChildItem target\release\*.exe | Select-Object Name, Length`
+or the CI job `executable size`; `docs/HANDOFF_R2_R3.md` says what to switch off if it fails); the three Windows window
+tests (`cargo test -p prism --test window_smoke --test window_idle --test window_ladder -- --ignored`) and the real-card
+beep (`cargo test -p prism --lib a_beep -- --ignored --nocapture`); the declared minimum Rust version 1.88 (no dependency
+in `Cargo.lock` declares a minimum above 1.88, and the CI has a job for it, but only 1.97 was available here) and Clippy
+on Rust 1.100 for `prism-games`; macOS and ARM64 (the CI workflow covers them); GitHub Actions on the current code; a real
+monitor's behaviour beyond the one window that was opened (high-DPI scaling, multi-monitor). The change to the sound pump
+(stale audio after a stall, what the exit line reports) is checked in simulation only; hearing it on the Windows machine
+is the open check. Not ported by design: the SDL2 window backend, the OpenGL/GLES backend, SDL_Renderer (see
+`docs/MIGRATION.md`). Licence: MIT (see `LICENSE`).
 
 ## Not included (yet)
 
-Sound from a sound card and real game controllers (the mixer, the gamepad and touch state, scripts and tests exist; the
-two last drivers need a dependency or `unsafe` and wait for your decision, `docs/HANDOFF_M6.md`), scripting, physics
+Scripting, physics
 rotation / angular dynamics (sprites can rotate, colliders stay axis-aligned), scene serialisation, replay and rollback,
 GPU rendering, web/mobile builds, text beyond the built-in bitmap font, networking. See `docs/ROADMAP_STATUS.md`.

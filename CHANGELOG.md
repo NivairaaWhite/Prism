@@ -13,21 +13,49 @@ Versions follow semantic versioning once 1.0 ships; until then a minor version m
   of `over`, alpha fill and additive fill.
 
 **Fixed**
+- Clippy 1.100 (`chunks_exact_to_as_chunks`): the audio mixer's stereo loop uses `as_chunks_mut::<2>()` (stable since
+  Rust 1.88, the minimum supported version, and already used elsewhere in the repository). Output is unchanged.
 - Windows CI: `documented_formats_load` failed on a CRLF checkout (the doc test now reads line endings like the parser
   does, and `.gitattributes` pins text files to LF), and `an_edit_on_disk_shows_up_in_under_a_second` failed when a
   same-size edit landed inside one NTFS clock tick (hot reload now fingerprints the content while a file's timestamp is
   too fresh to trust).
+- macOS CI (`prism --lib`, two controller tests): `gilrs-core` gives the left and right `Z` axes the same placeholder code
+  on macOS, so a right trigger would have been read as the left. The `Z` axes are now only used where the backend
+  tells them apart (Linux); macOS pads report triggers as `LT2` / `RT2`, which were already handled. The tests pick the
+  trigger codes of the platform they run on, and a new test pins the rule. The CI test step also keeps its log and, on
+  failure, prints the `panicked` / `FAILED` / `signal:` lines in a step of their own.
 - `pacing::tests::wait_really_waits_about_one_period` failed on Windows and macOS runners (it assumed the first
   `wait()` returns exactly on time). Replaced by tests of total wait time that hold under any timer jitter.
 
+**Fixed (sound card, from the first Windows run)**
+- After a stall of 60 ms or more (a window opening, being dragged, a click held on the close button) the sound card pump
+  played the audio the engine had mixed meanwhile, late, and kept that delay for the rest of the run (87 ms queued
+  instead of about 48 ms after one 100 ms stall). It now restarts from the newest cushion plus one game frame.
+- The exit line "the device ran dry N time(s) and M frame(s) were dropped" was printed after every normal run on
+  Windows (N = 2; M = 0, 200, 261). Audio that did not fit while the device was not playing is no longer called dropped
+  (it is reported only from half a second of sound, which means the device did not start); dry spells in the first 2 s
+  and the last 0.5 s of the stream (window opening and closing) are not reported; the others now say when they happened.
+- Four broken intra-doc links (`ecs.rs`, `gamepad.rs`): `cargo doc` with warnings denied is clean.
+
 **Added**
+- Sound card output (R2): `prism::audio_device::DeviceSink`, an `AudioSink` that plays through the default output device
+  with `cpal`. A lock-free ring (no `unsafe`) joins the game thread to the device callback, which resamples to the
+  device's rate, maps stereo onto its channels, converts to its sample format, and rides out slow frames with a 40 ms
+  cushion; a device that disappears is looked for again. Feature `sound` (default). Windowed runs open it, headless runs
+  never do, so the audio hash and `--audio-dump` are unchanged. `--no-sound` skips it.
+- Real controllers (R3): `prism::gamepad_device::GilrsPads` and the `PadSource` trait (`Engine::set_pad_source`),
+  reading pads with `gilrs-core` (no controller database, to keep the executables small) into the existing pad state:
+  four slots in plug-in order, standard layout, +Y down. Xbox-style pads everywhere, DualShock-4-layout pads on Windows,
+  and Linux pads whose kernel driver follows the standard layout (Xbox, PlayStation, Switch Pro, most others). Feature `gamepad` (default). `--no-gamepad` skips it.
+- Linux builds with the default features need `libasound2-dev` and `libudev-dev` (the CI jobs install them); the
+  headless-only build and `--no-default-features --features window,parallel` need neither.
 - Audio, gamepad and touch (M6; `docs/AUDIO.md`, `docs/DATA_FORMATS.md`): `prism::audio` (deterministic software mixer,
   WAV loader, buses, `Audio` bank, `NullSink`/`WavSink`, `--audio-dump`, an `audio` block in `--report`,
   `Content::load_sound`), `prism::gamepad` and pad state in `Input` (4 pads, analog actions, `move_vector`), finger state
   in `Input` (10 fingers, the first one plays the mouse), `prism::touch` (`TouchZone`, `TouchStick`), `FRAME pad ...` and
   `FRAME touch ...` lines for `--input`, `pad:` tokens in `.inputmap`, winit touch events in the window backend. Both
   games make sound and play on a pad; the arena plays by touch. Audio, pads and fingers are not in the state hash, and all
-  golden hashes are unchanged. Not included: a sound-card sink and a real controller reader (both need a dependency).
+  golden hashes are unchanged. (The sound-card sink and the real controller reader came after, see above.)
 - Data-driven content (M5): text formats for scenes, prefabs, animation clips, input maps and physics materials with located
   errors (`prism::textfmt`, `prism::content`; `docs/DATA_FORMATS.md`); loose files with hot reload; `include_bytes!`
   embedding and a checksummed `.pak` with the `prism_pack` tool (`prism::assets`, `prism::pak`); `templates/game` and

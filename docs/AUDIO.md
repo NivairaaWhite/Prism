@@ -1,12 +1,13 @@
 # Audio
 
-Prism mixes sound itself, with no dependency and no `unsafe`, and hands the result to a *sink*. Two sinks ship:
-`NullSink` (throws the audio away, the default) and `WavSink` (writes a `.wav` file, `--audio-dump FILE`).
+Prism mixes sound itself, with no `unsafe`, and hands the result to a *sink*. Three sinks ship: `NullSink` (throws the
+audio away, the default), `WavSink` (writes a `.wav` file, `--audio-dump FILE`) and `DeviceSink` (plays through the
+sound card; the `sound` feature, which brings in `cpal`).
 
-**There is no sound-card sink yet.** Playing through speakers needs either an operating-system audio library or `unsafe`
-FFI, and this repository allows neither without asking (`AGENTS.md`, rule 6). Until that is decided, a windowed game is
-silent, and what a game *would* play is checked headless: the mixer's output is hashed into `--report`, and
-`--audio-dump out.wav` writes it to a file you can listen to. See "A sink for a real device" at the end.
+A **windowed** game opens the sound card on start-up (`--no-sound` skips it); a **headless** one never does, so what a
+game *would* play is still checked the same way: the mixer's output is hashed into `--report`, and `--audio-dump out.wav`
+writes it to a file you can listen to. If no device can be opened the game starts silent and says why on stderr.
+See "The sound card" at the end.
 
 ## Why it is built this way
 
@@ -87,7 +88,59 @@ files on disk are still what it makes). Editing a WAV by hand is fine: the files
 `hash` is FNV-1a over every output sample as a little-endian 16-bit integer. Two runs of one game with one seed give one
 hash; a changed sound file, volume or trigger changes it. It is not a golden in `runs.txt` (those are state hashes).
 
-## A sink for a real device
+## The sound card
+
+`prism::audio_device::DeviceSink` (feature `sound`, on by default) plays what the mixer produces through the default
+output device. A windowed run installs it for you; to use it yourself:
+
+```text
+let sink = prism::audio_device::DeviceSink::open()?;      // Err(message) if there is no usable device
+engine.audio.set_sink(Box::new(sink));
+```
+
+How it works, because the numbers matter when something crackles:
+
+* The game thread mixes exactly as before and pushes frames into a lock-free ring (16,384 frames, no `unsafe`: it is
+  built from atomics). The device's own thread pulls from it, so neither side ever waits for the other.
+* Nothing plays until **40 ms** of audio is queued, and again after the device ran dry. That is the cushion against a
+  slow frame; it is also the delay between a game event and the sound. A device that asks for big buffers makes the
+  cushion two of its buffers, up to 170 ms.
+* The queue is capped, so the sound cannot drift ever later behind the picture if the device clock runs slightly slow;
+  the newest audio that does not fit is dropped.
+* **After a stall the old audio is skipped, not played late.** The engine mixes by the clock on the wall, so a frame
+  that was late (a window opening, a title bar being dragged, a click held on the close button) mixes everything it
+  owes at once, up to 0.1 s, while the device had gone silent. When the pump starts again it keeps only the newest
+  cushion plus one game frame (about 60 ms in all) and skips the rest. Without that, one 100 ms stall left the queue
+  about 87 ms deep instead of 40 ms for the rest of the run, so every sound came that much later (measured on a virtual
+  clock with the real ring and pump: 4,164 frames queued 3.5 s after the stall, against 2,300 after the fix and 2,244
+  after a cold start).
+* The device's own rate is used (44.1 kHz, 48 kHz, ...): the 48 kHz stream is resampled linearly when they differ.
+  Stereo goes to the first two channels, mono gets the average, other speakers stay silent. Sample formats `f32`, `i16`,
+  `i32` and `u16` are supported.
+* Unplugging the device (or a headset switching) stops the stream. The sink then looks for a device again after 2 s,
+  4 s, 8 s, ... up to every 30 s.
+* At the end of the run, a line on stderr says what went wrong with the sound, if anything, and **when**:
+  `[Prism] sound: the device ran dry 1 time(s) (at 31.4 s)`. Match the time against what you were doing; `--frame-report`
+  prints the slowest frame of the run. Three things are deliberately *not* reported:
+  * a dry spell in the first 2 s or the last 0.5 s of the stream. The first frames of a window are slow, and a click held
+    on the close button stops the game's loop (Windows runs the button's own loop meanwhile); neither is the sound's
+    fault. The first Windows run printed "ran dry 2 time(s)" for every game, which is consistent with a stall at start
+    and one at close. That is a reading, not a measurement: the old line carried no times, which is why they are there
+    now, so that the next run can confirm or refute it;
+  * audio that did not fit while the device was **not playing** (it had not started yet, or was refilling): nobody was
+    listening, and the pump starts from the newest cushion anyway. A device that is slow to make its first callback
+    (the first Windows run dropped 200 and 261 frames in two of the three games; in simulation a first callback
+    150 ms late drops 512, 130 ms late nothing: the same order, though not the same numbers) leaves this behind. It is
+    reported only when it reaches half a second of sound, which means the device did not start;
+  * nothing else: dropped frames *while the device is playing* (the game outran it), and any dry spell in between, are
+    always reported.
+
+The device is only ever opened by windowed runs, never by headless ones, and the mixer cannot tell the difference: the
+audio hash and `--audio-dump` are identical with and without a sound card. **Heard on a real device:** Windows (WASAPI,
+a Realtek sound card, 48 kHz stereo `f32`), clean; macOS and Linux are not. To hear it:
+`cargo test -p prism --lib a_beep -- --ignored --nocapture` plays a 600 ms 440 Hz tone, and any game does the rest.
+
+A sink for something else (a network stream, a test double) is still one small trait:
 
 ```rust
 pub trait AudioSink {
@@ -96,7 +149,4 @@ pub trait AudioSink {
 }
 ```
 
-`engine.audio.set_sink(Box::new(MySink::new()))` replaces the default. A device sink usually pushes into a ring buffer
-that the operating system's audio callback drains, and its job is to convert 48 kHz to whatever the device wants. It
-runs on the game thread and must not block for long. This is the one piece that needs a dependency (an audio library
-such as `cpal`) or `unsafe`, and it is waiting on a decision: see `docs/HANDOFF_M6.md`.
+`write` runs on the game thread and must not block for long.

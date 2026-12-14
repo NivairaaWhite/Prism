@@ -45,6 +45,7 @@ bad map. Errors from the command line, input scripts and maps look like `file:li
 | `--press F KEY` | tap KEY at frame F (down for 3 frames); repeatable |
 | `--input FILE` | replay input: one event per line, `FRAME KEY ACTION` (ACTION is `down`, `up` or `tap`), a gamepad line such as `FRAME pad south tap` / `FRAME pad leftx 0.5`, or a finger such as `FRAME touch 1 down 100 200` (`docs/DATA_FORMATS.md`); `#` starts a comment |
 | `--audio-dump PATH` | headless: write everything the game plays to PATH as a WAV; the report always has an `audio` hash (`docs/AUDIO.md`) |
+| `--no-sound`, `--no-gamepad` | windowed only: do not open the sound card / do not read real controllers (headless runs never do) |
 | `--report PATH` | write the outcome of the run as JSON (also written when the command line itself was wrong) |
 | `--dump-state PATH` `--dump-at FRAME` | JSON snapshot of the world after FRAME's step (default: the last frame) |
 | `--state-trace PATH` | one state hash per frame; diff two traces to find the first frame two runs disagree |
@@ -215,7 +216,9 @@ Break these and the golden tests fail, or worse, pass on your machine only.
    golden. A changed golden is either an intended gameplay change (re-record with `scripts/update_goldens.sh` and say why in the commit)
    or a determinism bug.
 6. `unsafe` exists only in `crates/prism/src/ecs.rs`. Do not add it elsewhere. Do not add
-   dependencies without asking.
+   dependencies without asking. (Approved, Dec 2026: `cpal` for the sound card and `gilrs-core` for controllers, each behind
+   its own default feature, `sound` and `gamepad`. They live in `audio_device.rs` and `gamepad_device.rs`, are opened
+   only by windowed runs, and no simulation code may touch them.)
 
 ## Things that surprise people
 

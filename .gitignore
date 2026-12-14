@@ -9,3 +9,4 @@ trace-*.txt
 /templates/*/target/
 # games made from the template (docs/FIRST_GAME.md) are their own projects
 /games/
+test.log

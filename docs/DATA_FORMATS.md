@@ -122,8 +122,10 @@ A wrong word names the line and column: `pad:sout` gives `did you mean 'south'?`
 90  pad disconnect         # FRAME pad[N] connect|disconnect: unplugging releases what the pad held
 ```
 
-Real controllers need a driver layer that is not part of Prism yet (see `docs/HANDOFF_M6.md`); scripts and code
-(`engine.input.set_pad_button(0, PadButton::South, true)`) drive the same state a driver would.
+Real controllers are read by the `gamepad` feature (`gilrs-core`; `prism::gamepad_device`): a windowed game takes up to four
+pads, in the order they are plugged in, and `--no-gamepad` turns that off. Scripts and code
+(`engine.input.set_pad_button(0, PadButton::South, true)`) drive the same state a controller would, which is how the tests
+and headless runs play.
 
 **Touch in scripts.** A finger is named by a whole number you choose; positions are screen pixels of the game's own
 resolution (`--size`), `0 0` is the top left:

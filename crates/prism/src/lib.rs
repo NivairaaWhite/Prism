@@ -10,6 +10,8 @@ pub mod animation;
 pub mod assets;
 pub mod atlas;
 pub mod audio;
+#[cfg(feature = "sound")]
+pub mod audio_device;
 pub mod camera;
 pub mod components;
 pub mod content;
@@ -22,6 +24,8 @@ pub mod engine;
 pub mod fmath;
 pub mod font;
 pub mod gamepad;
+#[cfg(feature = "gamepad")]
+pub mod gamepad_device;
 pub mod harness;
 pub mod hash;
 pub mod image;

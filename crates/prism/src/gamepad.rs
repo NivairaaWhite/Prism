@@ -6,15 +6,24 @@
 //! `start`, a d-pad, two sticks and two analog triggers. Sticks run from -1 to 1 with **+Y down**, like everything
 //! else in Prism; triggers run from 0 to 1.
 //!
-//! This module holds no device code. Prism's input state ([`Input`](crate::input::Input)) takes pad events from
-//! whoever has them: a script (`--input`), a test, or a backend that reads real controllers.
+//! This module holds no device code. Prism's input state ([`Input`]) takes pad events from
+//! whoever has them: a script (`--input`), a test, or a [`PadSource`] that reads real controllers (the `gamepad`
+//! feature provides one, `gamepad_device::GilrsPads`).
 
+use crate::input::Input;
 use crate::types::{Vec2, minf};
+
+/// Somewhere real controllers come from. The engine asks it once per frame, right after the window's own events, to
+/// put whatever the pads did into [`Input`] (as `Input::apply` events: connected, button, axis). Headless runs never
+/// have one, so what a game does with a pad in a test is exactly what its `--input` script says.
+pub trait PadSource {
+    fn poll(&mut self, input: &mut Input);
+}
 
 /// How many gamepads are tracked at once.
 pub const MAX_PADS: usize = 4;
 
-/// The stick dead zone a new [`Input`](crate::input::Input) starts with.
+/// The stick dead zone a new [`Input`] starts with.
 pub const DEFAULT_DEADZONE: f32 = 0.2;
 
 /// An action bound to a stick direction or a trigger counts as down from this value up.

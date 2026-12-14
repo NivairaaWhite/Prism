@@ -221,6 +221,10 @@ pub struct CommonOptions {
     pub print_hash: bool,
     pub help: bool,
     pub no_adaptive: bool,
+    /// Windowed: do not open the sound card (the game runs silent).
+    pub no_sound: bool,
+    /// Windowed: do not read real controllers.
+    pub no_gamepad: bool,
     /// Print the wall-clock frame-time summary (p50, p99, max) when the run ends.
     pub frame_report: bool,
     /// Hex; `None` = no expectation.
@@ -261,6 +265,8 @@ impl Default for CommonOptions {
             print_hash: false,
             help: false,
             no_adaptive: false,
+            no_sound: false,
+            no_gamepad: false,
             frame_report: false,
             expect_state_hash: None,
             state_trace: None,
@@ -534,6 +540,12 @@ fn common_options<G: Game>(cli: &mut Cli<Run<G::Options>>) {
     cli.flag("--colliders", "start with the F2 collider overlay on", |r| r.common.debug_colliders = true);
     cli.flag("--stats", "start with the F1 stats overlay on", |r| r.common.debug_overlay = true);
     cli.flag("--no-adaptive", "keep full render quality even when frames run long", |r| r.common.no_adaptive = true);
+    cli.flag("--no-sound", "windowed: do not open the sound card (headless runs never do)", |r| {
+        r.common.no_sound = true
+    });
+    cli.flag("--no-gamepad", "windowed: do not read real controllers (scripts can still plug in pads)", |r| {
+        r.common.no_gamepad = true;
+    });
     cli.flag("--frame-report", "print frame-time statistics (p50, p99, max, spread) when the run ends", |r| {
         r.common.frame_report = true;
     });
@@ -826,15 +838,47 @@ pub fn run_game_with_args<G: Game>(args: &[String]) -> i32 {
     }
 }
 
+/// A window gets the sound card and the real controllers (when compiled in and not switched off). A headless run
+/// never does: it must reproduce, and a machine without either must still run it. Neither is fatal when missing: the
+/// game starts silent, or on the keyboard, and says so on stderr.
+#[cfg_attr(not(any(feature = "sound", feature = "gamepad")), allow(unused_variables))]
+fn attach_devices<G: Game>(engine: &mut Engine, o: &CommonOptions) {
+    #[cfg(feature = "sound")]
+    if !o.no_sound {
+        match crate::audio_device::DeviceSink::open() {
+            Ok(sink) => {
+                say!("[{}] sound: {}", G::TAG, sink.description());
+                engine.audio.set_sink(Box::new(sink));
+            }
+            Err(e) => eprintln!("[{}] no sound: {e} (--no-sound stops this message)", G::TAG),
+        }
+    }
+    #[cfg(feature = "gamepad")]
+    if !o.no_gamepad {
+        match crate::gamepad_device::GilrsPads::open() {
+            Ok(pads) => {
+                let names = pads.names();
+                if !names.is_empty() {
+                    say!("[{}] controllers: {}", G::TAG, names.join(", "));
+                }
+                engine.set_pad_source(Box::new(pads));
+            }
+            Err(e) => eprintln!("[{}] no controllers: {e} (--no-gamepad stops this message)", G::TAG),
+        }
+    }
+}
+
 fn execute<G: Game>(run: &Run<G::Options>) -> Result<i32, String> {
     let o = &run.common;
     if !o.headless {
         let mut engine = new_engine::<G>(run, false)?;
+        attach_devices::<G>(&mut engine, o);
         if o.frames > 0 {
             engine.run_frames(o.frames as u64);
         } else {
             engine.run();
         }
+        let _ = engine.audio.finish(); // a sound card that ran dry says so once, here
         if o.frame_report {
             say!("[{}] frame times: {}", G::TAG, engine.frame_stats().summary());
         }

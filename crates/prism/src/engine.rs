@@ -39,6 +39,7 @@ use crate::camera::Camera2D;
 use crate::components::{BodyType, CameraTarget, Collider, Lifetime, RigidBody, Shape, Sprite, Transform, Velocity};
 use crate::dump::DumpRegistry;
 use crate::ecs::{Entity, World};
+use crate::gamepad::PadSource;
 use crate::hash::StateHasher;
 use crate::image::Image;
 use crate::input::{Input, InputEvent, Key};
@@ -265,6 +266,7 @@ pub struct Engine {
     sprite_batch: Vec<SpriteInstance>,
     script: Vec<ScriptedInput>,
     script_pos: usize,
+    pad_source: Option<Box<dyn PadSource>>,
     screenshot_path: Option<String>,
 
     fixed_dt: f64,
@@ -330,6 +332,7 @@ impl Engine {
             sprite_batch: Vec::new(),
             script: Vec::new(),
             script_pos: 0,
+            pad_source: None,
             screenshot_path: None,
             acc: 0.0,
             alpha: 0.0,
@@ -439,6 +442,12 @@ impl Engine {
     pub fn set_thread_count(&mut self, threads: usize) {
         self.renderer.set_thread_count(threads);
         self.physics.set_thread_count(threads);
+    }
+
+    /// Where real controllers come from, from now on (see [`PadSource`]). A windowed game gets one from the harness;
+    /// a headless engine has none unless a test sets one.
+    pub fn set_pad_source(&mut self, source: Box<dyn PadSource>) {
+        self.pad_source = Some(source);
     }
 
     // ---- scenes ----
@@ -577,6 +586,9 @@ impl Engine {
         }
         if !self.renderer.poll_events(&mut self.input) {
             self.quit = true;
+        }
+        if let Some(pads) = &mut self.pad_source {
+            pads.poll(&mut self.input);
         }
         if self.config.quit_on_escape && self.input.pressed(Key::Escape) {
             self.quit = true;

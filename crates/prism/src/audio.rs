@@ -469,7 +469,7 @@ impl Mixer {
             let ch = usize::from(v.sound.channels);
             let len = data.len() / ch;
             let mut done = false;
-            for frame in out.chunks_exact_mut(2) {
+            for frame in out.as_chunks_mut::<2>().0 {
                 let i = v.pos as usize;
                 let t = (v.pos - i as f64) as f32;
                 let j = if i + 1 < len {
